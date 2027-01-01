@@ -1,0 +1,644 @@
+/* DuoCats v0.3.3 — hand-painted coat editor (window.CatPaintEditor, DOM built in paint-editor.js).
+   Every selector is scoped to #paint-editor, and every custom property is declared on that root,
+   so this file cannot reach the page, the settings form or the cat itself. */
+
+#paint-editor {
+  --paint-ink: #1c211d;
+  --paint-paper: #fffefb;
+  --paint-soft: #faf9f5;
+  --paint-red: #cf2b37;
+  --paint-line: rgba(28, 33, 29, 0.12);
+  --paint-quiet: rgba(28, 33, 29, 0.55);
+
+  position: fixed;
+  inset: 0;
+  z-index: 4000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(28, 33, 29, 0.4);
+  -webkit-backdrop-filter: blur(7px) saturate(1.05);
+  backdrop-filter: blur(7px) saturate(1.05);
+  font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  color: var(--paint-ink);
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  animation: paint-fade 0.16s ease-out;
+}
+
+#paint-editor *,
+#paint-editor *::before,
+#paint-editor *::after {
+  box-sizing: border-box;
+}
+
+#paint-editor button,
+#paint-editor input {
+  font-family: inherit;
+  color: inherit;
+}
+
+/* ---------------------------------------------------------------- the panel */
+
+#paint-editor .paint-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(1080px, 100%);
+  height: min(720px, 100%);
+  min-height: 0;
+  overflow: hidden;
+  background: var(--paint-paper);
+  border: 1px solid rgba(28, 33, 29, 0.14);
+  border-radius: 22px;
+  box-shadow: 0 1px 2px rgba(28, 33, 29, 0.08), 0 28px 70px rgba(28, 33, 29, 0.26);
+  animation: paint-pop 0.2s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+#paint-editor .paint-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 14px;
+  padding: 15px 16px 14px 22px;
+  background: linear-gradient(#fffefb, #f7f6f1);
+  border-bottom: 1px solid rgba(28, 33, 29, 0.09);
+}
+
+#paint-editor .paint-heading {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+#paint-editor .paint-heading b {
+  font-family: "ZCOOL KuaiLe", "Microsoft YaHei UI", system-ui, sans-serif;
+  font-size: 19px;
+  font-weight: 400;
+  letter-spacing: 0.5px;
+}
+
+#paint-editor .paint-heading span {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--paint-quiet);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+#paint-editor .paint-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1;
+  color: rgba(28, 33, 29, 0.6);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  transition: background 0.12s, color 0.12s;
+}
+
+#paint-editor .paint-icon:hover {
+  color: var(--paint-ink);
+  background: rgba(28, 33, 29, 0.07);
+}
+
+#paint-editor .paint-body {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) 272px;
+  min-height: 0;
+}
+
+/* ----------------------------------------------------------------- the stage */
+
+#paint-editor .paint-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  padding: 18px 18px 58px;
+  overflow: hidden;
+  touch-action: none;
+  cursor: crosshair;
+  background:
+    radial-gradient(120% 100% at 50% 0%, #f5f6f2 0%, #ecedea 58%, #e2e4de 100%);
+}
+
+#paint-editor .paint-stage.is-erase {
+  cursor: cell;
+}
+
+/* The cat is framed larger than the stage box; never clamp one axis (that would
+   squash the aspect ratio) — .paint-stage's overflow:hidden trims the margin.
+   Percentage resolves against the element's own height, so zoom keeps it centred. */
+#paint-editor .paint-canvas,
+#paint-editor .paint-whisk {
+  display: block;
+  grid-area: 1 / 1;
+  max-width: none;
+  transform: translateY(-6%);
+}
+
+#paint-editor .paint-whisk {
+  pointer-events: none;
+}
+
+#paint-editor .paint-hint {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  max-width: calc(100% - 32px);
+  padding: 6px 13px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #fffefb;
+  text-align: center;
+  pointer-events: none;
+  background: rgba(28, 33, 29, 0.78);
+  border-radius: 999px;
+  box-shadow: 0 6px 18px rgba(28, 33, 29, 0.24);
+  transform: translateX(-50%);
+}
+
+#paint-editor .paint-stage-bar {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  justify-content: center;
+  max-width: calc(100% - 24px);
+  padding: 5px;
+  background: rgba(255, 254, 251, 0.88);
+  border: 1px solid rgba(28, 33, 29, 0.1);
+  border-radius: 14px;
+  box-shadow: 0 2px 10px rgba(28, 33, 29, 0.08);
+  transform: translateX(-50%);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+#paint-editor .paint-chip {
+  min-width: 32px;
+  height: 29px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  color: rgba(28, 33, 29, 0.72);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  transition: background 0.12s, color 0.12s;
+}
+
+#paint-editor .paint-chip:hover {
+  color: var(--paint-ink);
+  background: rgba(28, 33, 29, 0.07);
+}
+
+#paint-editor .paint-chip[aria-pressed="true"] {
+  color: var(--paint-paper);
+  background: var(--paint-ink);
+}
+
+#paint-editor .paint-sep {
+  width: 1px;
+  height: 17px;
+  margin: 0 2px;
+  background: rgba(28, 33, 29, 0.13);
+}
+
+/* ------------------------------------------------------------------- the side */
+
+#paint-editor .paint-side {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  min-height: 0;
+  padding: 18px 18px 22px;
+  overflow-y: auto;
+  background: var(--paint-paper);
+  border-left: 1px solid rgba(28, 33, 29, 0.08);
+}
+
+#paint-editor .paint-side::-webkit-scrollbar {
+  width: 8px;
+}
+
+#paint-editor .paint-side::-webkit-scrollbar-thumb {
+  background: rgba(28, 33, 29, 0.16);
+  border-radius: 999px;
+}
+
+#paint-editor .paint-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#paint-editor .paint-sec h4 {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: var(--paint-quiet);
+}
+
+#paint-editor .paint-num {
+  padding: 1px 7px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--paint-ink);
+  background: rgba(28, 33, 29, 0.06);
+  border-radius: 6px;
+}
+
+#paint-editor .paint-row {
+  display: flex;
+  gap: 8px;
+}
+
+/* tools */
+
+#paint-editor .paint-tool {
+  flex: 1;
+  height: 36px;
+  font-size: 13px;
+  color: rgba(28, 33, 29, 0.74);
+  cursor: pointer;
+  background: #fffefb;
+  border: 1px solid rgba(28, 33, 29, 0.13);
+  border-radius: 11px;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+#paint-editor .paint-tool:hover {
+  background: #f4f3ee;
+}
+
+#paint-editor .paint-tool[aria-pressed="true"] {
+  color: var(--paint-paper);
+  background: var(--paint-ink);
+  border-color: var(--paint-ink);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+/* colours */
+
+#paint-editor .paint-swatches {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+
+#paint-editor .paint-swatch {
+  aspect-ratio: 1;
+  padding: 0;
+  cursor: pointer;
+  border: 1px solid rgba(28, 33, 29, 0.16);
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.45);
+  transition: box-shadow 0.12s, transform 0.12s;
+}
+
+#paint-editor .paint-swatch:hover {
+  transform: translateY(-1px);
+}
+
+#paint-editor .paint-swatch[aria-pressed="true"] {
+  border-color: transparent;
+  box-shadow: 0 0 0 2px var(--paint-paper), 0 0 0 3.5px var(--paint-ink);
+}
+
+#paint-editor .paint-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--paint-quiet);
+}
+
+#paint-editor .paint-color {
+  width: 40px;
+  height: 28px;
+  padding: 0;
+  cursor: pointer;
+  background: #fffefb;
+  border: 1px solid rgba(28, 33, 29, 0.14);
+  border-radius: 8px;
+}
+
+#paint-editor .paint-color::-webkit-color-swatch-wrapper {
+  padding: 2px;
+}
+
+#paint-editor .paint-color::-webkit-color-swatch {
+  border: none;
+  border-radius: 6px;
+}
+
+#paint-editor .paint-color::-moz-color-swatch {
+  border: none;
+  border-radius: 6px;
+}
+
+/* sliders */
+
+#paint-editor .paint-range {
+  width: 100%;
+  height: 20px;
+  padding: 0;
+  cursor: pointer;
+  background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+#paint-editor .paint-range::-webkit-slider-runnable-track {
+  height: 6px;
+  background: linear-gradient(90deg, rgba(28, 33, 29, 0.24), rgba(28, 33, 29, 0.1));
+  border-radius: 999px;
+}
+
+#paint-editor .paint-range::-webkit-slider-thumb {
+  width: 16px;
+  height: 16px;
+  margin-top: -5px;
+  background: var(--paint-paper);
+  border: 2px solid var(--paint-ink);
+  border-radius: 50%;
+  box-shadow: 0 1px 3px rgba(28, 33, 29, 0.28);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+#paint-editor .paint-range::-moz-range-track {
+  height: 6px;
+  background: linear-gradient(90deg, rgba(28, 33, 29, 0.24), rgba(28, 33, 29, 0.1));
+  border-radius: 999px;
+}
+
+#paint-editor .paint-range::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  background: var(--paint-paper);
+  border: 2px solid var(--paint-ink);
+  border-radius: 50%;
+}
+
+#paint-editor .paint-range:focus-visible {
+  outline: none;
+}
+
+#paint-editor .paint-range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgba(28, 33, 29, 0.14);
+}
+
+/* plain switch */
+
+#paint-editor .paint-switch {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  cursor: pointer;
+  user-select: none;
+  background: var(--paint-soft);
+  border: 1px solid rgba(28, 33, 29, 0.12);
+  border-radius: 12px;
+}
+
+#paint-editor .paint-switch input {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  margin: 1px 0 0;
+  cursor: pointer;
+  background: rgba(28, 33, 29, 0.18);
+  border: none;
+  border-radius: 999px;
+  transition: background 0.15s;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+#paint-editor .paint-switch input::before {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  content: "";
+  background: var(--paint-paper);
+  border-radius: 50%;
+  box-shadow: 0 1px 2px rgba(28, 33, 29, 0.3);
+  transition: transform 0.15s;
+}
+
+#paint-editor .paint-switch input:checked {
+  background: var(--paint-red);
+}
+
+#paint-editor .paint-switch input:checked::before {
+  transform: translateX(14px);
+}
+
+#paint-editor .paint-switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+#paint-editor .paint-switch-text b {
+  font-weight: 600;
+  color: var(--paint-ink);
+}
+
+#paint-editor .paint-switch-text i {
+  font-size: 11.5px;
+  font-style: normal;
+  color: rgba(28, 33, 29, 0.48);
+}
+
+/* buttons */
+
+#paint-editor .paint-btn {
+  height: 36px;
+  padding: 0 18px;
+  font-size: 13px;
+  color: var(--paint-ink);
+  cursor: pointer;
+  background: var(--paint-paper);
+  border: 1px solid rgba(28, 33, 29, 0.16);
+  border-radius: 11px;
+  transition: background 0.13s, border-color 0.13s, opacity 0.13s;
+}
+
+#paint-editor .paint-btn:hover:not(:disabled) {
+  background: #f4f3ee;
+}
+
+#paint-editor .paint-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+
+#paint-editor .paint-btn-ghost {
+  flex: 1;
+  min-width: 0;
+  padding: 0 6px;
+  color: rgba(28, 33, 29, 0.68);
+  background: transparent;
+  border-color: rgba(28, 33, 29, 0.14);
+}
+
+#paint-editor .paint-btn-primary {
+  font-weight: 600;
+  color: var(--paint-paper);
+  background: var(--paint-red);
+  border-color: var(--paint-red);
+  box-shadow: 0 2px 8px rgba(207, 43, 55, 0.26);
+}
+
+#paint-editor .paint-btn-primary:hover:not(:disabled) {
+  background: #bb2330;
+  border-color: #bb2330;
+}
+
+/* ------------------------------------------------------------------- the foot */
+
+#paint-editor .paint-foot {
+  display: flex;
+  flex: none;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 20px;
+  background: var(--paint-soft);
+  border-top: 1px solid rgba(28, 33, 29, 0.09);
+}
+
+#paint-editor .paint-note {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: rgba(28, 33, 29, 0.45);
+}
+
+#paint-editor .paint-foot-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+#paint-editor .paint-save-error {
+  font-size: 12px;
+  color: var(--paint-red);
+}
+
+#paint-editor .paint-actions {
+  display: flex;
+  flex: none;
+  gap: 10px;
+}
+
+/* ------------------------------------------------------------------ responsive */
+
+@media (max-width: 900px) {
+  #paint-editor {
+    padding: 0;
+  }
+
+  #paint-editor .paint-panel {
+    width: 100%;
+    height: 100%;
+    border: none;
+    border-radius: 0;
+  }
+
+  /* Stacked mode uses flex, not grid rows: a percentage max-height on the side is
+     ignored while grid sizes its auto row, which let the side eat the whole body
+     and collapse the stage to zero. */
+  #paint-editor .paint-body {
+    display: flex;
+    flex-direction: column;
+  }
+
+  #paint-editor .paint-stage {
+    flex: 1 1 0;
+    min-height: 0;
+    padding: 12px 12px 54px;
+  }
+
+  /* Full-width side panes would stretch six swatches into huge squares; cap them. */
+  #paint-editor .paint-swatches {
+    grid-template-columns: repeat(6, minmax(0, 40px));
+    justify-content: start;
+  }
+
+  #paint-editor .paint-side {
+    flex: 0 1 auto;
+    max-height: 46%;
+    padding: 14px 16px 18px;
+    border-top: 1px solid rgba(28, 33, 29, 0.08);
+    border-left: none;
+  }
+}
+
+@media (max-width: 620px) {
+  #paint-editor .paint-head {
+    padding: 12px 12px 11px 16px;
+  }
+
+  #paint-editor .paint-heading span,
+  #paint-editor .paint-note {
+    display: none;
+  }
+
+  #paint-editor .paint-foot {
+    justify-content: flex-end;
+    padding: 10px 14px;
+  }
+
+  #paint-editor .paint-side {
+    max-height: 52%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #paint-editor,
+  #paint-editor .paint-panel {
+    animation: none;
+  }
+}
+
+@keyframes paint-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes paint-pop {
+  from { opacity: 0; transform: translateY(10px) scale(0.986); }
+  to { opacity: 1; transform: none; }
+}

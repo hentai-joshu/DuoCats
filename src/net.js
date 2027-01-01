@@ -86,6 +86,7 @@
     let pending = Array.isArray(saved) ? saved.filter(q => contact && isMail(q) && q.to === contact && validId(q.id) &&
       typeof q.text === 'string' && q.text.length <= 80 && Number.isFinite(q.at)).slice(0, 8) : [];
     let session = 0, retry = null, restart = null, active = '', capable = null, sending = '', unconfirmed = 0;
+    let lookTail = Promise.resolve();
     const seen = new Set();
     function resetContact() {
       contact = ''; pending = []; seen.clear(); unconfirmed = 0;
@@ -96,6 +97,7 @@
     const alone = (resetPeer = false) => on({ t: 'hello', slot: 0, host: 0, peer: false, met: !!contact || !!store.get(MET), resetPeer, mail: [] });
     function disconnected() {
       ++session;
+      lookTail = Promise.resolve();
       clearTimeout(retry); clearTimeout(restart);
       sending = ''; active = ''; capable = null; up = false; line = null;
     }
@@ -238,6 +240,14 @@
       send(m) {
         if (m?.t === 'mail' || m?.t === 'later') return enqueue(m);
         if (!up) return false;
+        // Only appearance updates depend on the preceding look reaching the native outbox.
+        if (m.t === 'look' || m.t === 'coatPaint' || m.t === 'coatPaintChunk') {
+          const link = session, args = { peerId: active, text: JSON.stringify(m) };
+          lookTail = lookTail.then(() => {
+            if (link === session && up) return invoke('say', args);
+          }).catch(() => {});
+          return true;
+        }
         say(m.t === 'view' ? { ...m, mailAck: 1 } : m).catch(() => {});
         return true;
       },
@@ -259,8 +269,24 @@
     let info = { port: +location.port || PORT, nets: [] };
     const here = () => (/^[a-z0-9]{4,16}$/.test(linked) ? linked : roomOf(secret));
     let there = linked ? null : decode(store.get(PAIR));
+    // WebSocket has no drain event. Keep only the latest complete appearance update.
+    const looks = [];
+    let drainTimer = null;
+    function discardLooks() {
+      clearTimeout(drainTimer);
+      drainTimer = null;
+      looks.length = 0;
+    }
+    function drainLooks() {
+      if (!sock || sock.readyState !== 1) return discardLooks();
+      while (looks.length && sock.bufferedAmount < 65536) sock.send(looks.shift());
+      if (looks.length && drainTimer === null) {
+        drainTimer = setTimeout(() => { drainTimer = null; drainLooks(); }, 16);
+      }
+    }
 
     function open() {
+      discardLooks();
       const mine = ++turn;
       const far = there;
       if (sock) { sock.onclose = sock.onmessage = null; sock.close(); }
@@ -273,6 +299,7 @@
         if (mine !== turn || typeof e.data !== 'string') return;
         const m = safeParse(e.data, null);
         if (!m || Array.isArray(m) || typeof m.t !== 'string') return;
+        if (['hello', 'join', 'leave', 'lost', 'full', 'nocode', 'slow'].includes(m.t)) discardLooks();
         if (m.t === 'twice') id = id.length > 16 ? id : id + 'b';
         else if (['full', 'nocode', 'slow'].includes(m.t)) {
           stop = true;
@@ -280,7 +307,7 @@
           else on(m);
         } else on(m);
       };
-      sock.onclose = () => { if (mine !== turn || stop) return; on({ t: 'lost', far: !!far }); retry(); };
+      sock.onclose = () => { if (mine !== turn || stop) return; discardLooks(); on({ t: 'lost', far: !!far }); retry(); };
     }
     if (location.protocol === 'file:') on({ t: 'file' });
     else {
@@ -309,7 +336,14 @@
       leave() { there = null; store.set(PAIR, ''); open(); },
       renew() { if (linked) return false; fresh(); there = null; store.set(PAIR, ''); open(); return true; },
       send(m) {
-        if (!sock || sock.readyState !== 1 || sock.bufferedAmount >= 65536) return false;
+        if (!sock || sock.readyState !== 1) return false;
+        if (m.t === 'look' || m.t === 'coatPaint' || m.t === 'coatPaintChunk') {
+          if (m.t === 'look') discardLooks();
+          looks.push(JSON.stringify(m));
+          if (drainTimer === null) drainLooks();
+          return true;
+        }
+        if (sock.bufferedAmount >= 65536) return false;
         sock.send(JSON.stringify(m));
         return true;
       },

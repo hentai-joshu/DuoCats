@@ -75,7 +75,7 @@ fn main() {
     }
     tauri::Builder::default()
         .manage::<Shared>(Mutex::new(None))
-        .invoke_handler(tauri::generate_handler![go, say, desk::desk, desk::feel, desk::mode, desk::focus, desk::tip, desk::roam, desk::quit])
+        .invoke_handler(tauri::generate_handler![go, say, desk::desk, desk::feel, desk::mode, desk::focus, desk::tip, desk::roam, desk::cursor, desk::quit])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);

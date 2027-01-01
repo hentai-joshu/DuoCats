@@ -7,6 +7,7 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="src/vendor/zcool-kuaile/font.css">
 <link rel="stylesheet" href="src/style.css">
+<link rel="stylesheet" href="src/paint-editor.css">
 </head>
 <body>
 <div class="floor" aria-hidden="true"></div>
@@ -38,6 +39,7 @@
   <div id="tabs" role="tablist">
     <button type="button" role="tab" data-tab="pair" aria-selected="true">配对</button>
     <button type="button" role="tab" data-tab="cat" aria-selected="false">习惯</button>
+    <button type="button" role="tab" data-tab="look" aria-selected="false">外观</button>
     <button type="button" role="tab" data-tab="play" aria-selected="false">一起玩</button>
     <button type="button" id="shut" aria-label="关上">✕</button>
   </div>
@@ -60,11 +62,39 @@
     <fieldset class="where" id="moderow" hidden><legend>现在</legend><label><input type="radio" name="mode" value="stay"><span>常驻</span></label><label><input type="radio" name="mode" value="work"><span>工作</span></label><label><input type="radio" name="mode" value="away"><span>隐藏</span></label></fieldset>
     <p id="modehint" hidden>连按三次右 Alt 切换模式</p>
     <label id="screenrow" hidden>跟着鼠标去别的屏幕<input type="checkbox" name="screens"></label>
+    <fieldset class="where" id="moverow" aria-label="我的猫怎么跟着鼠标"><legend>我的猫</legend><label><input type="radio" name="move" value="follow"><span>跟随</span></label><label><input type="radio" name="move" value="near"><span>贴近</span></label><label><input type="radio" name="move" value="free"><span>自由</span></label></fieldset>
+    <label title="关闭后保留设置、菜单、拖动和推窗，不播放点击、滚轮或中键反馈">鼠标反馈<input type="checkbox" name="feedback"></label>
+    <label title="只在本机播放，不会发送给另一只猫">音量变化时喵一声（本机）<input type="checkbox" name="volumeMeow"></label>
+    <fieldset class="where cursor-choices" id="cursorrow" aria-label="鼠标指针"><legend>指针</legend><label><input type="radio" name="cursor" value="system"><span>系统</span></label><label><input type="radio" name="cursor" value="dot"><span>圆点</span></label><label><input type="radio" name="cursor" value="paw"><span>小爪印</span></label></fieldset>
+    <div id="cursor-preview" class="cursor-preview">
+      <div id="cursor-stage" class="cursor-stage" aria-label="指针预览"><span id="cursor-preview-mark" class="cursor-preview-mark" aria-hidden="true"></span></div>
+      <p id="cursorhint" role="status">系统原生指针，不绘制额外标记。设置只保存在本机。</p>
+    </div>
+    <label id="cursorsizerow">指针大小<input type="range" name="cursorSize" min="0.75" max="1.5" step="0.05"></label>
+    <label id="cursorstrikerow">指针描边<select name="cursorStroke"><option value="auto">自动对比</option><option value="black">黑色描边</option><option value="white">白色描边</option></select></label>
+    <div id="cursorcolorrow" class="cursor-color-row" aria-label="指针填充色"><span class="cursor-color-label">填充色</span><div id="cursorpresets" class="cursor-presets" role="group" aria-label="预设颜色"><button type="button" class="cursor-swatch" data-color="#cf2b37" style="--sw:#cf2b37" title="默认红" aria-label="默认红"></button><button type="button" class="cursor-swatch" data-color="#2f7cf6" style="--sw:#2f7cf6" title="蓝" aria-label="蓝色"></button><button type="button" class="cursor-swatch" data-color="#1f9d55" style="--sw:#1f9d55" title="绿" aria-label="绿色"></button><button type="button" class="cursor-swatch" data-color="#e68a00" style="--sw:#e68a00" title="琥珀" aria-label="琥珀色"></button><button type="button" class="cursor-swatch" data-color="#8b5cf6" style="--sw:#8b5cf6" title="紫" aria-label="紫色"></button><button type="button" class="cursor-swatch" data-color="#1c211d" style="--sw:#1c211d" title="墨黑" aria-label="墨黑色"></button></div><label class="cursor-custom-color" title="自选填充颜色">自选<input type="color" name="cursorColor" id="cursorcolor" value="#cf2b37" aria-label="自选填充色"></label><button type="button" id="cursorcolorreset" title="恢复默认颜色">默认</button></div>
     <fieldset class="where"><legend>对方的猫</legend><label><input type="radio" name="where" value="follow"><span>跟鼠标</span></label><label><input type="radio" name="where" value="corner"><span>右下角</span></label><label><input type="radio" name="where" value="fixed"><span>不动</span></label></fieldset>
     <label>声音<input type="range" name="sound" min="0" max="1" step="0.05"></label>
     <label>对方的猫多大<input type="range" name="other" min="0.25" max="1" step="0.05"></label>
     <label>我的猫多大<input type="range" name="small" min="0.25" max="1" step="0.05"></label>
     <label>跟得多紧<input type="range" name="lag" min="-0.18" max="-0.03" step="0.01"></label>
+  </section>
+  <section id="tab-look" hidden>
+    <div id="look-preview-wrap"><canvas id="look-preview" width="264" height="196" aria-label="外观实时预览"></canvas></div>
+    <div id="look-who" class="look-who" role="group" aria-label="选择要编辑的猫"><button type="button" data-look-who="me" aria-pressed="true">我的猫</button><button type="button" data-look-who="mate" aria-pressed="false">离线伙伴</button></div>
+    <p id="look-target-hint" class="look-note"></p>
+    <div id="look-breeds" class="look-breeds" role="group" aria-label="猫咪品种"></div>
+    <div class="look-paint-row"><button type="button" id="look-paint" class="small">绘制花色</button><button type="button" id="look-standard" class="small" hidden>恢复标准款</button></div>
+    <label class="look-color">主色<input type="color" id="look-fur" value="#060607"></label>
+    <label class="look-color">副色<input type="color" id="look-accent" value="#48484e"></label>
+    <label class="look-color">眼睛<input type="color" id="look-eye" value="#f0b63a"></label>
+    <label class="look-range">体型<input type="range" id="look-body" min="0" max="1" step="0.01"><span id="look-body-val" class="look-val">0%</span></label>
+    <label class="look-range">眼圈大小<input type="range" id="look-pupil" min="0" max="1" step="0.01"><span id="look-pupil-val" class="look-val">0%</span></label>
+    <label class="look-range">蓬松<input type="range" id="look-fluff" min="0" max="1" step="0.01"><span id="look-fluff-val" class="look-val">0%</span></label>
+    <div class="row links"><button type="button" id="look-reset">恢复当前品种默认</button></div>
+    <div class="look-preset-save"><input type="text" id="look-preset-name" maxlength="16" placeholder="预设名（仅本机保存）" aria-label="预设名称"><button type="button" id="look-save" class="small">保存预设</button></div>
+    <div id="look-presets" class="look-presets" role="group" aria-label="本地外观预设"></div>
+    <p id="look-hint" class="look-note" role="status"></p>
   </section>
   <section id="tab-play" hidden>
     <label>先别打扰我<input type="checkbox" name="dnd"></label>
@@ -83,11 +113,14 @@
   <button type="button" id="invite">配对</button>
 </nav>
 <div id="error" role="alert" hidden></div>
+<div id="cursor-mark" aria-hidden="true" hidden></div>
+<div id="cursor-note" role="status" aria-live="polite" hidden></div>
 
 <script src="src/vendor/anime.umd.min.js"></script>
 <script src="src/vendor/perfect-freehand.js"></script>
 <script src="src/cat-pose.js"></script>
 <script src="src/looks.js"></script>
+<script src="src/appearance.js"></script>
 <script src="src/cat-render.js"></script>
 <script src="src/cat-motion.js"></script>
 <script src="src/fx.js"></script>
@@ -99,6 +132,9 @@
 <script src="src/sync.js"></script>
 <script src="src/partner.js"></script>
 <script src="src/net.js"></script>
+<script src="src/pointer.js"></script>
+<script src="src/cursor.js"></script>
+<script src="src/paint-editor.js"></script>
 <script src="src/main.js"></script>
 </body>
 </html>

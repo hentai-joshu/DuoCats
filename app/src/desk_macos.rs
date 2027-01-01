@@ -21,10 +21,36 @@ use tauri::{
     AppHandle, Manager, WebviewWindow, Wry,
 };
 
+#[path = "desk_macos_watch.rs"]
+mod watch;
+#[path = "desk_macos_cursor.rs"]
+mod cursor_hide;
+
 const MODES: [&str; 3] = ["stay", "work", "away"];
 const WORK: u8 = 1;
 const AWAY: u8 = 2;
 const HIT_TIMEOUT: Duration = Duration::from_secs(3);
+const VOLUME_GAP: Duration = Duration::from_millis(120);
+
+fn volume_ready(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= VOLUME_GAP)
+}
+
+// Quartz cursor hiding requires a foreground (active) app. Notify the page on
+// transitions and re-sync on startup / refresh so it never assumes old state.
+fn front_message(previous: Option<bool>, front: bool, force: bool) -> Option<&'static str> {
+    if force || previous != Some(front) {
+        Some(if front { "cursor:front" } else { "cursor:back" })
+    } else {
+        None
+    }
+}
+
+// SAFETY: must be called on the AppKit main thread.
+unsafe fn app_is_active() -> bool {
+    let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+    !app.is_null() && msg_send![app, isActive]
+}
 static MODE: AtomicU8 = AtomicU8::new(0);
 static ROAM: AtomicBool = AtomicBool::new(false);
 static NEXT: AtomicBool = AtomicBool::new(false);
@@ -59,6 +85,9 @@ struct Marks([CheckMenuItem<Wry>; 3]);
 pub fn mode(app: AppHandle, mode: String) {
     let n = MODES.iter().position(|m| *m == mode).unwrap_or(0);
     MODE.store(n as u8, Relaxed);
+    if n as u8 == AWAY {
+        cursor_hide::restore();
+    }
     if let Some(marks) = app.try_state::<Marks>() {
         for (i, mark) in marks.0.iter().enumerate() {
             let _ = mark.set_checked(i == n);
@@ -115,7 +144,13 @@ pub fn tip(app: AppHandle, text: String) {
 
 #[tauri::command]
 pub fn quit(app: AppHandle) {
+    cursor_hide::halt();
     app.exit(0);
+}
+
+#[tauri::command]
+pub fn cursor(active: bool) -> bool {
+    cursor_hide::request(active)
 }
 
 pub fn already_running() -> bool {
@@ -135,6 +170,25 @@ pub fn already_running() -> bool {
 
 fn contains(r: NSRect, p: NSPoint) -> bool {
     p.x >= r.origin.x && p.y >= r.origin.y && p.x < r.origin.x + r.size.width && p.y < r.origin.y + r.size.height
+}
+
+fn on_screen(p: NSPoint) -> bool {
+    // SAFETY: Read-only screen list on the AppKit main thread.
+    unsafe {
+        let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+        if screens.is_null() {
+            return false;
+        }
+        let count: usize = msg_send![screens, count];
+        for i in 0..count {
+            let screen: *mut AnyObject = msg_send![screens, objectAtIndex: i];
+            let bounds: NSRect = msg_send![screen, frame];
+            if contains(bounds, p) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 fn pixels(r: NSRect, p: NSPoint, scale: f64) -> (i64, i64) {
@@ -183,7 +237,10 @@ struct Desktop {
     active: Option<Instant>,
     layout: Option<Instant>,
     outside: Option<Instant>,
+    watching: bool,
+    last_volume: Option<Instant>,
     buttons: Buttons,
+    front: Option<bool>,
 }
 
 impl Desktop {
@@ -231,7 +288,20 @@ impl Desktop {
         let change = self.mode != Some(mode);
         let resume = self.mode == Some(AWAY) && mode != AWAY;
         self.mode = Some(mode);
+        let refresh = REFRESH.swap(false, Relaxed);
+        // SAFETY: tick runs via run_on_main_thread / setup on the main thread.
+        let front = unsafe { app_is_active() };
+        if let Some(msg) = front_message(self.front, front, first || refresh) {
+            tell(msg);
+        }
+        self.front = Some(front);
         if mode == AWAY {
+            cursor_hide::update(false);
+            if self.watching {
+                watch::stop();
+                self.watching = false;
+            }
+            self.last_volume = None;
             if change {
                 let _: () = msg_send![ns, setIgnoresMouseEvents: true];
                 let _: () = msg_send![ns, orderOut: std::ptr::null::<AnyObject>()];
@@ -242,6 +312,11 @@ impl Desktop {
                 tell("hide");
             }
             return Duration::from_millis(150);
+        }
+        if !self.watching {
+            watch::start();
+            self.watching = true;
+            self.last_volume = None;
         }
         if change {
             // CanJoinAllSpaces, Transient, IgnoresCycle. Only Stay opts in
@@ -269,7 +344,6 @@ impl Desktop {
         }
         let scale: f64 = msg_send![ns, backingScaleFactor];
         let xy = pixels(frame, pos, scale);
-        let refresh = REFRESH.swap(false, Relaxed);
         if refresh || self.last != Some(xy) {
             self.last = Some(xy);
             self.active = Some(now);
@@ -285,12 +359,40 @@ impl Desktop {
         if ignores != pass {
             let _: () = msg_send![ns, setIgnoresMouseEvents: pass];
         }
+        let open = pass && contains(frame, pos);
+        watch::set_open(open);
+        if open {
+            if watch::take_middle() {
+                tell("b1");
+            }
+            if let Some(delta) = watch::take_wheel() {
+                tell(format!("w{delta}"));
+            }
+        }
+        watch::poll_audio();
+        if watch::volume_pending() && volume_ready(self.last_volume, now) && watch::take_volume() {
+            self.last_volume = Some(now);
+            tell("volume");
+        }
         if first || resume {
             let _: () = msg_send![ns, orderFrontRegardless];
             if resume {
                 tell("back");
             }
         }
+        let visible: bool = msg_send![ns, isVisible];
+        let on_space: bool = msg_send![ns, isOnActiveSpace];
+        let mini: bool = msg_send![ns, isMiniaturized];
+        let occlusion: usize = msg_send![ns, occlusionState];
+        cursor_hide::update(
+            front
+                && visible
+                && on_space
+                && !mini
+                && occlusion & (1 << 1) != 0
+                && contains(frame, pos)
+                && on_screen(pos),
+        );
         let moving = self.active.is_some_and(|t| now.duration_since(t) < Duration::from_secs(2));
         Duration::from_millis(if moving || buttons != 0 || !pass { 16 } else { 40 })
     }
@@ -310,6 +412,22 @@ pub fn start(app: &AppHandle, window: &WebviewWindow, aside: bool) -> tauri::Res
     if aside {
         return Ok(());
     }
+    let cleanup = tauri::plugin::Builder::<Wry>::new("duocats-mac-watch")
+        .on_event(|_, event| {
+            if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
+                cursor_hide::restore();
+            }
+            if matches!(event, tauri::RunEvent::Exit) {
+                cursor_hide::halt();
+                watch::stop();
+            }
+        })
+        .on_drop(|_| {
+            cursor_hide::halt();
+            watch::stop();
+        })
+        .build();
+    app.plugin(cleanup)?;
     let mark = |id: &str, title: &str| CheckMenuItemBuilder::with_id(id, title).build(app);
     let marks = [mark("stay", "常驻")?, mark("work", "工作模式")?, mark("away", "隐藏")?];
     let menu = MenuBuilder::new(app)
@@ -360,15 +478,18 @@ pub fn start(app: &AppHandle, window: &WebviewWindow, aside: bool) -> tauri::Res
                 if let Some(next) = sample(&w, &mut desktop) {
                     let _ = reply.send(Some((desktop, next)));
                 } else {
+                    cursor_hide::restore();
                     let _ = reply.send(None);
                 }
             }).is_err() {
+                cursor_hide::restore();
                 break;
             }
             let Ok(Some((state, next))) = rx.recv() else { break };
             desktop = state;
             delay = next;
         }
+        cursor_hide::restore();
     })?;
     Ok(())
 }
@@ -404,5 +525,25 @@ mod tests {
             b.update(buttons, pass, |e| events.push(e));
         }
         assert_eq!(events, ["b0", "u0", "b2"]);
+    }
+
+    #[test]
+    fn volume_events_are_gated() {
+        let t = Instant::now();
+        assert!(volume_ready(None, t));
+        assert!(!volume_ready(Some(t), t + VOLUME_GAP - Duration::from_millis(1)));
+        assert!(volume_ready(Some(t), t + VOLUME_GAP));
+    }
+
+    #[test]
+    fn foreground_notifications_fire_on_change_and_force_sync_only() {
+        assert_eq!(front_message(None, true, false), Some("cursor:front"));
+        assert_eq!(front_message(None, false, false), Some("cursor:back"));
+        assert_eq!(front_message(Some(true), true, false), None);
+        assert_eq!(front_message(Some(false), false, false), None);
+        assert_eq!(front_message(Some(true), false, false), Some("cursor:back"));
+        assert_eq!(front_message(Some(false), true, false), Some("cursor:front"));
+        assert_eq!(front_message(Some(true), true, true), Some("cursor:front"));
+        assert_eq!(front_message(Some(false), false, true), Some("cursor:back"));
     }
 }

@@ -1,8 +1,14 @@
-# DuoCats · macOS 与 Windows 双人版 0.2.0
+# DuoCats · 个人版 0.3.4
 
 基于 [Atong18/DuoCats v0.1.0](https://github.com/Atong18/DuoCats) 的独立社区版本，保留 MIT 许可与原作者署名。
 
-**[下载双端客户端](https://github.com/hentai-joshu/DuoCats/releases/latest)**
+`main` 分支包含 v0.3.4 源码，增加了鼠标跟随模式、本地指针样式、十种猫咪外观和手绘花色。进入「设置 → 外观 → 绘制花色」即可编辑。保存后同步猫咪外观，指针样式和预设名称留在本机。
+
+本地绘制已取消 256 点限制，实际容量取决于存储和显存。要同步超过 256 点的手绘花色，两端都需要使用 v0.3.4。超过 10 万点时，对方只看到基础外观。此版本已在 Apple Silicon Mac 构建并完成本机双实例测试，尚未验证 Windows 真机互通。
+
+## [下载已发布的 v0.2.0 双端客户端](https://github.com/hentai-joshu/DuoCats/releases/tag/v0.2.0)
+
+以下下载说明适用于 v0.2.0，该版本不包含手绘功能。
 
 - Windows x64 下载 `DuoCats-Windows-x64.exe`，双击运行。需要 WebView2 Runtime。程序未购买代码签名证书。
 - Apple Silicon Mac 下载 `DuoCats-macOS-arm64.zip`，解压后打开 DuoCats。采用本地签名，未经 Apple 公证。请核对来源和 SHA256SUMS.txt。若系统提示无法验证开发者，可在确认来源后通过系统设置的隐私与安全性允许此次打开。
@@ -15,7 +21,7 @@
 安装 Rust stable、Node.js 24 和对应平台的 Tauri 2 构建依赖。在项目根目录运行以下命令，或手动触发 Actions 的 Desktop packages。Mac 打包可在构建后运行 `bash scripts/package-macos.sh out`。
 
 ```sh
-node --test tests/mail.test.cjs
+node --test tests/*.test.cjs
 cargo test --manifest-path app/Cargo.toml --locked --release --features custom-protocol -- --test-threads=1
 cargo build --manifest-path app/Cargo.toml --locked --release --features custom-protocol
 ```

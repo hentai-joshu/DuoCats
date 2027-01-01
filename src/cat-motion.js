@@ -14,6 +14,9 @@
   const BALL = 14;  // radius of the paper ball
   const PUSH_REACH = 43 + 4 + BALL * 0.7; // body to ball while the paws rest on its back
   const WALL = { far: 49, high: 37 }; // where its paws are when it pushes something: before the body's centre, above the floor
+  // Bounds for the speed-following layer. A pointer or body that moves farther than this in one
+  // update has jumped (another screen, a reset), not run: it must not kick the springs or pull.
+  const FEEL = { maxPointer: 5200, maxPull: 5200, jumpStep: 150, speedPitch: 0.095, accelPitch: 0.07, turnRoll: 0.11, tailLag: 0.5 };
   const PART = {};
   for (const k in STAND) PART[k] = /^tail/.test(k) ? 'tail' : /^(head|ear)/.test(k) ? 'head' : /^(pel|bl|br)/.test(k) ? 'rear' : /^(che|fl|fr)/.test(k) ? 'front' : 'root';
   // How each body part springs: [stiffness, damping].
@@ -116,7 +119,7 @@
     const swift = { x: 0, z: 0, top: 0, on: 0 }; // the mouse just now, how fast it went lately, and how much the cat is drawn along by it, 0..1
     const look = { yaw: 0, pitch: 0, show: 0 }, eyes = { x: 0, y: 0, k: 0 }; // eyes: on what tune.watch tells, { x, y } from the head, y down
     const zero = () => ({ x: 0, v: 0 });
-    const sit = partSprings(), lie = partSprings(), lean = zero(), tail = zero(), jigX = zero(), jigY = zero(), low = zero(), tug = zero();
+    const sit = partSprings(), lie = partSprings(), lean = zero(), brake = zero(), tail = zero(), jigX = zero(), jigY = zero(), low = zero(), tug = zero();
     const tuck = zero(), rear = zero(), holding = zero(), shoving = zero(), bonk = zero(), prowl = zero();
     const on = { dig: 0, wind: 0, drag: 0 };
     const shake = shakeDetector(), kick = { x: 0, z: 0 };
@@ -125,7 +128,7 @@
     let restAs = 1;
     let yaw = -0.9, side = -1, spin = 0, pace = 0, turnSide = 0, faceTo = null;
     let phase = 0, amount = 0, run = 0, reach = 0, chasing = false;
-    let idle = 0, clock = Math.random() * 9, closed = 0, speedWas = 0;
+    let idle = 0, clock = Math.random() * 9, closed = 0, speedWas = 0, feelBlend = 0, brakeCool = 0;
     let paw = null, queue = [], act = null, turnBy = 0, brace = null, over = 0, thinking = false;
     let held = false, duoAir = 0, stroke = null, strokeAt = 0, pressed = false, gaze = 0, gazeAt = 0, shakeOff = 0, digAt = 0, wigAt = 0, heaveT = 9, tripT = 9, tripBy = 0, pinned = null, waiting = false;
     let rollUntil = 0, rollAngle = 0, rollRate = 0, climbUntil = 0, climbPhase = 0, climbRate = 0;
@@ -133,7 +136,7 @@
     const moveTo = (px, py) => { ptr.x = px; ptr.y = py; };
     // Somebody else says where the body is: { x, y, yaw } for the next picture, or null. Not during a laid-out act; after one it glides back.
     let lead = null, glide = null, turned = 0;
-    const setLead = (q) => { lead = q; };
+    const setLead = (q) => { if (!!q !== !!lead) resetFeel(); lead = q; };
     const hand = { x, y };
     // Returns 'purr' or 'dizzy' when the mouse has just been shaken gently or wildly.
     function feel(px, py) {
@@ -148,6 +151,7 @@
     // opt: { vx, vz } slides the body along the floor while the act begins, units/s.
     function start(name, opt = {}) {
       if (act && (act.name === 'dizzy' || act.name === 'fly')) return;
+      resetFeel();
       act = { ...opt, name, t: 0, x: ptr.x, y: ptr.y, vx: opt.vx || 0, vz: opt.vz || 0, x0: body.x, y0: body.y };
       if (!HABIT.test(name)) idle = 0;
       paw = null;
@@ -182,6 +186,7 @@
     // > 0 rolls forward like a ball, < 0 climbs.
     function scroll(px) {
       if (!px || !free4()) return;
+      resetFeel();
       act = null;
       idle = 0;
       const push = clamp(abs(px) / 100, 0.15, 2);
@@ -189,21 +194,30 @@
       else { rollUntil = 0; climbUntil = clock + 0.55; climbRate = clamp(climbRate + push * 3, 9, 20); }
     }
     // on: true: a ball that hangs from the mouse; 'push': both paws against whatever the mouse is moving.
-    const hold = (on) => { held = on; if (on) { act = null; idle = 0; } if (on === 'push') { paw = null; queue = []; rollUntil = climbUntil = 0; } };
+    const hold = (on) => { if (!!on !== !!held) resetFeel(); held = on; if (on) { act = null; idle = 0; } if (on === 'push') { paw = null; queue = []; rollUntil = climbUntil = 0; } };
     // Bumped by the other cat: a shove in stage px/s and a flinch of 0..1.
     function bump(vx, vy, hard) { kick.x += vx / T.scale; kick.z += vy / T.scale / SIN_E; bonk.v += hard * 13; if (hard > 0.3) idle = 0; }
     // While braced the body goes where the rope lets it: { x, y, yaw, slip, scrub, wind, tired }, the last four 0..1.
-    const setBrace = (b) => { if (b && !brace) heaveT = tripT = 9; brace = b; };
+    const setBrace = (b) => { if (!!b !== !!brace) resetFeel(); if (b && !brace) heaveT = tripT = 9; brace = b; };
     const heave = () => { heaveT = 0; tripT = 9; };
     const trip = (hard) => { if (hard > 0.15) { tripT = 0; tripBy = clamp(hard * 1.3, 0.45, 1); heaveT = 9; } };
     // Keeps the body facing one way, for the overview page.
-    const pin = (to) => { pinned = yaw = to; body.x = ptr.x - REACH * T.scale * sin(to); body.y = ptr.y - REACH * T.scale * cos(to) * SIN_E; };
-    const jump = (px, py) => { body.x += px - ptr.x; body.y += py - ptr.y; pv.px += px - ptr.x; pv.py += py - ptr.y; rest.x = ptr.x = px; rest.y = ptr.y = py; };
+    const pin = (to) => { pinned = yaw = to; body.x = ptr.x - REACH * T.scale * sin(to); body.y = ptr.y - REACH * T.scale * cos(to) * SIN_E; pv.px = ptr.x; pv.py = ptr.y; pv.x = pv.z = 0; swift.x = swift.z = swift.top = swift.on = 0; resetFeel(); };
+    const jump = (px, py) => { body.x += px - ptr.x; body.y += py - ptr.y; rest.x = ptr.x = pv.px = px; rest.y = ptr.y = pv.py = py; pv.x = pv.z = 0; swift.x = swift.z = swift.top = swift.on = 0; resetFeel(); };
+    // Feedback is a pose layer only: clearing it never moves the cat, and lets a jump/action hand
+    // over without the old velocity springing back as a visible kick.
+    function resetFeel(speed = 0) {
+      lean.x = lean.v = brake.x = brake.v = tail.x = tail.v = 0;
+      speedWas = speed;
+      feelBlend = 0;
+      brakeCool = 0;
+    }
 
     function update(dt) {
-      dt = clamp(dt, 0.001, 0.05);
+      dt = clamp(Number.isFinite(dt) ? dt : 1 / 60, 0.001, 0.05);
       clock += dt;
       const S = T.scale;
+      const startX = body.x, startY = body.y;
       if (act && (act.t += dt / (act.time || TIME[act.name])) >= 1) { if (/dizzy|purr/.test(act.name)) { shakeOff = clock + 1.2; shake.reset(); } act = null; }
       if (act && act.name === 'nuzzle' && hypot(ptr.x - act.x, ptr.y - act.y) > 90) act = null;
       if (!act && turnBy) { yaw = wrap(yaw + turnBy); turnBy = 0; }
@@ -229,15 +243,27 @@
       // --- The pointer, measured on the floor from the body.
       const shoves = held === 'push', reachNow = shoves ? WALL.far : held ? PUSH_REACH : REACH;
       const gx = (ptr.x - body.x) / S, gz = ((held ? ptr.y + (shoves ? WALL.high : BALL) * COS_E * S : ptr.y) - body.y) / S / SIN_E, dist = hypot(gx, gz);
+      const pdx = ptr.x - pv.px, pdy = ptr.y - pv.py;
+      const pointerJump = hypot(pdx, pdy) > max(FEEL.jumpStep * S, FEEL.maxPointer * dt * 1.15);
       let k = ease(dt, 0.03);
-      pv.x += ((ptr.x - pv.px) / S / dt - pv.x) * k;
-      pv.z += ((ptr.y - pv.py) / S / SIN_E / dt - pv.z) * k;
-      // Right behind a fast mouse it does not steer like a cat any more: it is drawn along on a short lead, and turns on the way.
-      const mx = (ptr.x - pv.px) / S / dt, mz = (ptr.y - pv.py) / S / SIN_E / dt;
-      k = ease(dt, 0.014);
-      swift.x += (mx - swift.x) * k; swift.z += (mz - swift.z) * k;
-      swift.top = max(swift.top * exp(-dt / 0.25), hypot(swift.x, swift.z * SIN_E) * S);
-      const ahead = dist > 1 ? max(0, (swift.x * gx + swift.z * gz) / dist) : 0, pull = clamp(max(0, dist - reachNow) / (T.lag * 0.4) + ahead * 0.3, 0, max(RUN, swift.top * 1.6) / S);
+      if (pointerJump) {
+        pv.x = pv.z = 0; pv.px = ptr.x; pv.py = ptr.y;
+        swift.x = swift.z = swift.top = swift.on = 0;
+      } else {
+        let mx = (pdx / S) / dt, mz = (pdy / S / SIN_E) / dt;
+        // One extreme sample must not inflate the spring or the chase speed. Keep the measured
+        // pointer velocity bounded in screen space; normal fast flicks stay well inside it.
+        const mv = hypot(mx, mz * SIN_E) * S;
+        if (mv > FEEL.maxPointer) { const f = FEEL.maxPointer / mv; mx *= f; mz *= f; }
+        pv.x += (mx - pv.x) * k;
+        pv.z += (mz - pv.z) * k;
+        // Right behind a fast mouse it does not steer like a cat any more: it is drawn along on a short lead, and turns on the way.
+        k = ease(dt, 0.014);
+        swift.x += (mx - swift.x) * k; swift.z += (mz - swift.z) * k;
+        swift.top = max(swift.top * exp(-dt / 0.25), hypot(swift.x, swift.z * SIN_E) * S);
+      }
+      const ahead = dist > 1 ? max(0, (swift.x * gx + swift.z * gz) / dist) : 0;
+      const pull = clamp(max(0, dist - reachNow) / (max(T.lag, 0.001) * 0.4) + ahead * 0.3, 0, min(max(RUN, swift.top * 1.6), FEEL.maxPull) / S);
       pv.px = ptr.x;
       pv.py = ptr.y;
 
@@ -364,6 +390,8 @@
       }
       const fwd = bv.x * sin(yaw) + bv.z * cos(yaw), left = bv.x * cos(yaw) - bv.z * sin(yaw);
       const flat = hypot(bv.x, bv.z * 0.75);
+      const bodyJump = hypot(body.x - startX, body.y - startY) > max(FEEL.jumpStep * S, FEEL.maxPull * dt * 1.5);
+      if (pointerJump || bodyJump) resetFeel(flat);
 
       // --- Gait. Paws that lose their grip run faster than the ground passes by.
       const slip = brace ? brace.slip : 0;
@@ -510,16 +538,35 @@
         if (sec > 0.7 && sec < 1) p.headYaw += sin((sec - 0.7) / 0.3 * 4 * PI) * 0.35;
       }
 
-      // --- Weight.
-      const accel = clamp((fwd - speedWas) / dt, -7000, 7000);
-      speedWas = fwd;
-      spring(lean, clamp(-accel * 0.00005, -0.16, 0.2), 16, 0.5, dt);
-      p.pitch += lean.x * free;
-      p.roll += clamp(-spin * flat * 0.00007, -0.26, 0.26);
-      spring(tail, clamp(-spin * 0.09, -0.9, 0.9), 12, 0.45, dt);
-      p.tailSide -= tail.x * (1 - sit.x);
-      p.tailWrap -= tail.x * 0.7 * (1 - sit.x);
-      p.squash *= 1 + clamp(-lean.v * 0.004, -0.05, 0.05);
+      // --- Weight: a little lean at speed, a softer one while changing pace, and a short
+      // damped dip when a run is braked. Tail and roll lag behind the turn instead of snapping.
+      const canFeel = !act && !paw && !brace && !led && !held && !rolling && !climbing && !down && !pressed;
+      feelBlend += ((canFeel ? 1 : 0) - feelBlend) * ease(dt, 0.1);
+      const settledBody = 1 - clamp(max(sit.x, lie.x, tug.x, holding.x, shoving.x, closed, over, 0), 0, 1);
+      const feelW = feelBlend * free * settledBody;
+      const speedNow = flat, speedPrev = speedWas;
+      const accel = clamp((speedNow - speedPrev) / dt, -6000, 6000);
+      speedWas = speedNow;
+      const decel = max(0, -accel);
+      brakeCool = max(0, brakeCool - dt);
+      if (brakeCool <= 0 && speedPrev > 140 && decel > 700 && speedNow < speedPrev) {
+        brakeCool = 0.3;
+        brake.v = max(brake.v, clamp((decel - 350) / 4800, 0.2, 1) * 2.6);
+      }
+      const turnRate = clamp(spin, -18, 18);
+      spring(lean, clamp(-accel * 0.00003, -FEEL.accelPitch * 0.7, FEEL.accelPitch), 16, 0.62, dt);
+      spring(brake, 0, 18, 0.68, dt);
+      spring(tail, clamp(-turnRate * 0.055, -FEEL.tailLag, FEEL.tailLag), 13, 0.5, dt);
+      const speedLean = FEEL.speedPitch * smooth(25, 850, speedNow);
+      const pitchFeel = clamp(speedLean + lean.x + brake.x, -0.18, 0.24);
+      const rollFeel = clamp(-turnRate * speedNow * 0.000018, -FEEL.turnRoll, FEEL.turnRoll);
+      const tailFeel = clamp(tail.x, -FEEL.tailLag, FEEL.tailLag);
+      p.pitch += pitchFeel * feelW;
+      p.roll += rollFeel * feelW;
+      p.tailSide -= tailFeel * feelW;
+      p.tailWrap -= tailFeel * 0.65 * feelW;
+      p.squash *= 1 + clamp(-lean.v * 0.0035, -0.04, 0.04) * feelW;
+      p.squash *= 1 - clamp(brake.x * 0.55, 0, 0.055) * feelW;
 
       if (T.heavy) { // the belly comes along a little later
         const bob = amount * (run > 0.5 ? 5 : 2.4) * sin(phase * 4 * PI);
@@ -815,7 +862,7 @@
 
     return { tune: T, slowBlink() { if (!act && lie.x < 0.3) life.slow = 1.7; }, moveTo, feel, jump, get vel() { return { x: bv.x * T.scale, y: bv.z * T.scale * SIN_E }; }, get lying() { return lie.x > 0.5; }, get asleep() { return closed > 0.5; }, get yaw() { return yaw; }, get goal() { return ptr; }, get laid() { return !!brace || !!act && LAID.test(act.name); }, lead: setLead, start, swat, scroll, hold, bump, heave, trip, pin, brace: setBrace, update, body, set thinking(v) { thinking = v; }, set waiting(v) { waiting = v; }, set gaze(v) { gaze = v; }, set stroke(v) { stroke = v; }, stop(all) { if (act && (all || act.name === 'duo' || act.name === 'nuzzle')) act = null; duoAir = 0; }, get pressed() { return pressed; },
       // Held down by something soft: lies at once, wherever it is.
-      press(on) { pressed = on; if (on) { act = null; paw = null; queue = []; rollUntil = climbUntil = 0; } }, get speed() { return hypot(bv.x, bv.z) * T.scale; }, get act() { return act && act.name; }, aim, pounce };
+      press(on) { if (!!on !== pressed) resetFeel(); pressed = on; if (on) { act = null; paw = null; queue = []; rollUntil = climbUntil = 0; } }, get speed() { return hypot(bv.x, bv.z) * T.scale; }, get act() { return act && act.name; }, aim, pounce };
   }
 
   window.CatMotion = { create, REACH, WALL, keys, EASE, CROUCH };

@@ -14,7 +14,9 @@ fi
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 APP_SRC="$ROOT/app"
-CONFIG="$APP_SRC/tauri.macos.conf.json"
+CONFIG="$APP_SRC/tauri.conf.json"
+MAC_CONFIG="$APP_SRC/tauri.macos.conf.json"
+CARGO_TOML="$APP_SRC/Cargo.toml"
 ICON="$APP_SRC/icons/icon.icns"
 LICENSE="$ROOT/LICENSE"
 OUT_ARG="$1"
@@ -28,7 +30,7 @@ if [[ ! -f "$BIN" || ! -x "$BIN" ]]; then
   echo "错误：找不到可执行的 release 二进制：$BIN" >&2
   exit 66
 fi
-for input in "$CONFIG" "$ICON" "$LICENSE"; do
+for input in "$CONFIG" "$CARGO_TOML" "$ICON" "$LICENSE"; do
   if [[ ! -f "$input" ]]; then
     echo "错误：缺少打包输入文件：$input" >&2
     exit 66
@@ -44,11 +46,38 @@ OUT="$(cd -- "$OUT_ARG" && pwd)"
 VERSION="$(/usr/bin/plutil -extract version raw -o - "$CONFIG")"
 BUNDLE_ID="$(/usr/bin/plutil -extract identifier raw -o - "$CONFIG")"
 if [[ -z "$VERSION" || -z "$BUNDLE_ID" ]]; then
-  echo "错误：macOS 配置缺少 version 或 identifier。" >&2
+  echo "错误：Tauri 配置缺少 version 或 identifier。" >&2
+  exit 65
+fi
+if [[ "$BUNDLE_ID" == "io.github.duocats.app" || "$BUNDLE_ID" == "io.github.duocats.personal" ]]; then
+  echo "错误：个人版必须使用独立于稳定版和 0.2.0 的 Bundle ID：$BUNDLE_ID" >&2
+  exit 65
+fi
+if [[ -f "$MAC_CONFIG" ]]; then
+  MAC_VERSION="$(/usr/bin/plutil -extract version raw -o - "$MAC_CONFIG")"
+  MAC_BUNDLE_ID="$(/usr/bin/plutil -extract identifier raw -o - "$MAC_CONFIG")"
+  if [[ "$MAC_VERSION" != "$VERSION" || "$MAC_BUNDLE_ID" != "$BUNDLE_ID" ]]; then
+    echo "错误：tauri.conf.json 与 tauri.macos.conf.json 的版本或 Bundle ID 不一致。" >&2
+    exit 65
+  fi
+fi
+CARGO_VERSION="$(/usr/bin/awk '
+  /^\[package\]$/ { in_package=1; next }
+  /^\[/ { in_package=0 }
+  in_package && /^version[[:space:]]*=/ {
+    line=$0
+    sub(/^[^"]*"/, "", line)
+    sub(/".*$/, "", line)
+    print line
+    exit
+  }
+' "$CARGO_TOML")"
+if [[ -z "$CARGO_VERSION" || "$CARGO_VERSION" != "$VERSION" ]]; then
+  echo "错误：Cargo.toml 版本（${CARGO_VERSION:-缺失}）与配置版本（$VERSION）不一致。" >&2
   exit 65
 fi
 
-APP_NAME="DuoCats"
+APP_NAME="DuoCats-Personal"
 APP="$OUT/$APP_NAME.app"
 ZIP="$OUT/${APP_NAME}-macOS-${VERSION}.zip"
 

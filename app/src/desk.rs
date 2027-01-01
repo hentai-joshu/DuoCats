@@ -184,6 +184,7 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 LEFT.store(true, Relaxed);
             }
             WM_LBUTTONUP if LEFT.swap(false, Relaxed) => post("u0"),
+            WM_MBUTTONDOWN if !solid => post("b1"),
             WM_MOUSEWHEEL if !solid => post(format!("w{}", (e.mouseData >> 16) as i16)),
             _ => {}
         }
@@ -198,8 +199,9 @@ struct Keys {
     tapped: u32,
     written: [u32; 4],
     count: u8,
+    volume: u8,
 }
-const IDLE: Keys = Keys { alt: false, eaten: false, taps: 0, tapped: 0, written: [0; 4], count: 0 };
+const IDLE: Keys = Keys { alt: false, eaten: false, taps: 0, tapped: 0, written: [0; 4], count: 0, volume: 0 };
 static TYPED: Mutex<Keys> = Mutex::new(IDLE);
 
 unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -208,7 +210,20 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         HEARD_AT.store(e.time, Relaxed);
         let (key, press) = (VIRTUAL_KEY(e.vkCode as u16), matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN));
         if let Ok(mut k) = TYPED.try_lock() {
-            if key == VK_RMENU || key == VK_MENU && e.flags.contains(LLKHF_EXTENDED) {
+            let volume = match key {
+                VK_VOLUME_MUTE => 1,
+                VK_VOLUME_DOWN => 2,
+                VK_VOLUME_UP => 4,
+                _ => 0,
+            };
+            if volume != 0 {
+                if press && k.volume & volume == 0 {
+                    k.volume |= volume;
+                    post("volume");
+                } else if !press {
+                    k.volume &= !volume;
+                }
+            } else if key == VK_RMENU || key == VK_MENU && e.flags.contains(LLKHF_EXTENDED) {
                 let first = press && !k.alt;
                 k.alt = press;
                 if first {
@@ -432,6 +447,13 @@ pub fn focus(window: WebviewWindow, on: bool, take: bool) {
 #[tauri::command]
 pub fn roam(on: bool) {
     ROAM.store(on, Relaxed);
+}
+/// Other windows own their cursor during click-through. Keep the system scheme
+/// intact and tell the frontend to use its indicator-only fallback.
+#[tauri::command]
+pub fn cursor(active: bool) -> bool {
+    let _ = active;
+    false
 }
 #[tauri::command]
 pub fn tip(app: AppHandle, text: String) {

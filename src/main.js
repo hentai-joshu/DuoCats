@@ -20,10 +20,14 @@
   const STATES = new Set(['busy', 'rest', 'away', 'dnd']);
   const MODES = new Set(['stay', 'work', 'away']);
   const WHERES = new Set(['follow', 'corner', 'fixed']);
+  const Pointer = window.PointerKit;
+  const Cursor = window.CursorKit || null;
+  let cursorCtl = null;
+  const MOVE_MODES = Pointer.MOVE_MODES;
   const ACTS_ALLOW = new Set(['swat', 'scroll', 'purr', 'dizzy', 'meow']);
   const TOUCH_ALLOW = new Set(['rub2', 'lift', 'drop', 'punch']);
 
-  const set = { small: 0.4, other: 0.5, where: 'follow', spotX: HOME.x, spotY: HOME.y, lag: 0.07, mode: 'stay', dnd: false, visit: true, name: '', look: '', mate: '', sound: 0.6, theirs: '', screens: true };
+  const set = { small: 0.4, other: 0.5, where: 'follow', spotX: HOME.x, spotY: HOME.y, lag: 0.07, mode: 'stay', move: 'follow', feedback: true, volumeMeow: false, cursor: 'system', cursorSize: 1, cursorStroke: 'auto', cursorColor: '#cf2b37', dnd: false, visit: true, name: '', look: '', mate: '', sound: 0.6, theirs: '', screens: true };
   try {
     const q = JSON.parse(localStorage.getItem(KEY) || '{}');
     if (q && typeof q === 'object' && !Array.isArray(q)) {
@@ -41,6 +45,8 @@
   set.spotX = fin(set.spotX, 0, W, HOME.x);
   set.spotY = fin(set.spotY, 0, H, HOME.y);
   set.name = String(set.name || '').trim().slice(0, 8);
+  Pointer.normalizeSettings(set);
+  if (Cursor) Cursor.normalizeSettings(set);
   if (!['stay', 'work'].includes(set.mode)) set.mode = 'stay';
   if (!WHERES.has(set.where)) set.where = 'follow';
   if (set.look && !L.has(set.look)) set.look = '';
@@ -105,6 +111,21 @@
   let moved = false;
   let typing = false;
   let clock = 0;
+  const pointer = {
+    clicks: Pointer.createClickRouter(),
+    middle: Pointer.createMiddleGate(),
+    wheel: Pointer.createWheelMerger(),
+    roam: Pointer.createRoamPlanner(),
+    nearSide: 1,
+    wasLed: false,
+  };
+  let freeTarget = null;
+  const resetFree = () => { pointer.roam.reset(); freeTarget = null; };
+  const setMove = (m) => {
+    if (!MOVE_MODES.includes(m)) return;
+    set.move = m;
+    resetFree();
+  };
 
   const world = window.World.create((ev) => { happen(ev); net.send({ t: 'ev', ev }); });
   const request = (slot, m) => { if (host) world.request(slot, m, false); else if (slot === me) net.send({ t: 'req', m }); };
@@ -143,6 +164,7 @@
     const mine = cats[me].motion;
     const holds = w.ball && w.ball.hold >= 0;
     led = peer && sync.on && !cats[y].cover && !fetch && (set.where === 'follow' || inGame(y) && !!(w.rope || w.ball && (w.ball.hold === y || w.ball.joined[me])));
+    if (led) pointer.wasLed = true;
     if (led) {
       const o = sync.ahead;
       const a = mine.body;
@@ -175,19 +197,48 @@
   const ta = () => peerName || 'TA';
   let theirs = null;
 
+  const A = window.CatAppearance;
+  const lookStorage = {
+    getItem(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    setItem(k, v) { localStorage.setItem(k, v); }, // createStore handles quota errors
+  };
+  const lookStore = A.createStore({ CatLooks: L, storage: lookStorage });
+  try {
+    if (!localStorage.getItem(A.STORAGE_KEY)) {
+      if (A.isBreedId(set.look, L)) lookStore.set('me', set.look, false);
+      if (A.isBreedId(set.mate, L)) lookStore.set('mate', set.mate, false);
+      lookStore.commit();
+    }
+  } catch { /* storage unavailable */ }
+  let peerLook = null;
+  const lookRx = A.createLookReceiver({ CatLooks: L });
+  let lookWho = 'me';
+  // Non-null only while the hand-paint editor is open. It is the single switch that keeps
+  // desktop hit-testing, native input forwarding and every cat-facing listener away from the
+  // editor panel; see openPaintEditor() below.
+  let paintSession = null;
+  let paintLeaseTimer = null;
+
   function dress() {
-    const dots = [0, 1].map((i) => {
-      const id = i === me ? set.look : peer || met ? set.theirs : set.mate;
+    const otherLook = peer
+      ? peerLook || A.normalizeAppearance(A.isBreedId(set.theirs, L) ? set.theirs : BORN[you()], L)
+      : lookStore.get('mate');
+    const specs = [
+      { i: me, slot: 'custom-me', look: lookStore.get('me') },
+      { i: you(), slot: peer ? 'custom-peer' : 'custom-mate', look: otherLook },
+    ];
+    const dots = ['', ''];
+    for (const { i, slot, look } of specs) {
       const c = cats[i];
-      const name = L.has(id) ? id : BORN[i];
-      if (name !== c.name) {
-        c.name = name;
-        c.look = L.of(name);
-        c.draw.coat(name);
-        if (clock > 1) Sound.play('pop', { x: c.motion.body.x / W * 2 - 1 });
-      }
-      return c.look.dot;
-    });
+      const norm = A.installSlot(L, slot, look);
+      const baseChanged = c.appearanceBase !== norm.base;
+      c.name = slot;
+      c.look = L.of(slot);
+      c.appearanceBase = norm.base;
+      c.draw.coat(slot);
+      if (baseChanged && clock > 1) Sound.play('pop', { x: c.motion.body.x / W * 2 - 1 });
+      dots[i] = c.look.dot;
+    }
     T.COAT[me] = dots[me];
     T.COAT[you()] = dots[you()] === dots[me] ? '#7fb2e5' : dots[you()];
   }
@@ -242,7 +293,7 @@
     return { kind, text: kind === 'paper' ? String(raw.text || '').trim().slice(0, 80) : '', at: fin(raw.at, 0, Date.now() + 60000, Date.now()) };
   };
 
-  const net = window.Net.connect((m) => {
+  const onNet = (m) => {
     if (!m || typeof m !== 'object' || typeof m.t !== 'string') return;
     if (m.t === 'hello') {
       if (m.resetPeer) {
@@ -259,6 +310,8 @@
           $('letter').querySelector('p').textContent = '';
           $('letter').querySelector('footer').textContent = '';
         }
+        peerLook = null;
+        lookRx.reset();
         peerName = '';
         set.theirs = '';
         theirs = null;
@@ -283,6 +336,7 @@
       peerState = peer ? 'busy' : met ? 'away' : 'busy';
       if (peer) world.state = { rope: null, ball: null };
       if (!met && set.theirs) { set.theirs = ''; keep(); }
+      if (!peer) { peerLook = null; lookRx.reset(); }
       dress();
       if (Array.isArray(m.mail)) {
         for (const item of m.mail) {
@@ -301,10 +355,14 @@
       net.send({ t: 'view', v: view() });
       net.send({ t: 'name', n: set.name });
       tellState();
-      net.send({ t: 'look', id: cats[me].name });
+      lookSync.reset();
+      sendMyLook(true);
       if (peer) say($('say'), you(), `和${ta()}连上了`, 3);
       showPair();
+      syncLookEditor();
     } else if (m.t === 'join') {
+      peerLook = null;
+      lookRx.reset();
       peer = met = true;
       host = m.host === me;
       peerState = 'busy';
@@ -319,8 +377,9 @@
       net.send({ t: 'view', v: view() });
       net.send({ t: 'name', n: set.name });
       tellState();
-      net.send({ t: 'look', id: cats[me].name });
+      sendMyLook(true);
       dress();
+      syncLookEditor();
       net.send({ t: 'w', s: world.pack(), ...stamp() });
       sentAt.x = NaN;
       say($('say'), you(), `${ta()}来了`, 3);
@@ -328,12 +387,22 @@
     } else if (m.t === 'leave') {
       peer = false; host = true; peerState = 'away'; theirs = null; keptAs = '';
       world.drop();
+      peerLook = null;
+      lookRx.reset();
+      lookSync.cancel();
+      dress();
+      syncLookEditor();
     } else if (m.t === 'stranger') {
       const sid = String(m.id || '').slice(0, 128);
       if (sid && sid !== shut) { knocks = sid; if (wish.open !== 'set') openSettings('pair'); else showPair(); }
     } else if (m.t === 'lost') {
       peer = false; linked = false; host = true; ready = ready || !m.far;
       world.drop();
+      peerLook = null;
+      lookRx.reset();
+      lookSync.cancel();
+      dress();
+      syncLookEditor();
     } else if (['full', 'nocode', 'slow'].includes(m.t)) {
       const why = { full: '这个码已经有两个人在用了', nocode: '没找到这个码，看看对方是不是开着', slow: '试得太多了，过一分钟再试' }[m.t];
       if (m.far) { showPair(why); if (wish.open !== 'set') openSettings('pair', why); }
@@ -380,8 +449,14 @@
       const r = fin(m.v.r, 0, W + 2000, W);
       const top = fin(m.v.top, -1000, H, 0);
       if (r - l >= 320 && top < H - 120) theirs = { l, r, top };
-    } else if (m.t === 'look') {
-      if (L.has(m.id)) { set.theirs = m.id; keep(); dress(); }
+    } else if (m.t === 'look' || m.t === 'coatPaint' || m.t === 'coatPaintChunk') {
+      const parsed = lookRx.accept(m, peerLook);
+      if (parsed) {
+        peerLook = parsed.look;
+        set.theirs = parsed.base;
+        dress();
+        syncLookEditor();
+      }
     } else if (m.t === 'act') {
       if (m.name === 'push') pushes[you()] = m.arg && m.arg.on === 1 ? clock + 5 : 0;
       else if (ACTS_ALLOW.has(m.name)) {
@@ -395,7 +470,32 @@
       cats[you()].motion.start('purr');
     }
     status();
-  });
+  };
+  const net = window.Net.connect(onNet);
+
+  function sendMyLook(immediate) {
+    const look = lookStore.get('me');
+    return immediate ? lookSync.sendNow(look, true) : lookSync.push(look);
+  }
+  const lookSync = A.createLookSync({ CatLooks: L, send: (m) => net.send(m), delay: 150 });
+
+  function applyLocalLook(who, raw, opts = {}) {
+    const side = who === 'mate' ? 'mate' : 'me';
+    const save = opts.persistNow !== false;
+    const result = opts.requireSave ? lookStore.trySet(side, raw, true) : null;
+    if (result && !result.ok) return false;
+    const norm = result ? result.value : lookStore.set(side, raw, save);
+    set[side === 'me' ? 'look' : 'mate'] = norm.base;
+    if (save) keep();
+    dress();
+    syncLookEditor();
+    if (save) showLooks();
+    if (side === 'me') {
+      if (opts.immediate) lookSync.sendNow(norm, false);
+      else lookSync.push(norm);
+    }
+    return norm;
+  }
 
   function sanitizeEvent(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) || typeof raw.e !== 'string') return null;
@@ -735,7 +835,7 @@
       letDrop(clamp(v.vx, -1700, 1700) * 0.7, clamp(v.vy, -1500, 1500) * 0.6);
       if (peer && set.where !== 'fixed') net.send({ t: 'touch', how: 'drop' });
     } else if (!h.mode) {
-      doAct('swat', 1);
+      if (set.feedback) doAct('swat', 1);
     }
   }
 
@@ -868,6 +968,7 @@
     wish.open = '';
     cats[me].motion.thinking = false;
     keyboard(false);
+    if (cursorCtl) cursorCtl.sync();
   }
   $('menu').onclick = (e) => {
     const b = e.target.closest('button');
@@ -987,7 +1088,9 @@
     showSettings();
     showPair(why);
     showLooks();
+    if (!$('tab-look').hidden) { syncLookEditor(); renderLookPresets(); }
     panel.show(60, 0.35);
+    if (cursorCtl) cursorCtl.sync();
   }
   $('tabs').onclick = (e) => {
     const b = e.target.closest('[data-tab]');
@@ -995,6 +1098,7 @@
     for (const q of $('tabs').children) q.setAttribute('aria-selected', String(q === b));
     for (const q of $('settings').querySelectorAll('section')) q.hidden = q.id !== 'tab-' + b.dataset.tab;
     if (b.dataset.tab === 'cat') showLooks();
+    if (b.dataset.tab === 'look') { syncLookEditor(); renderLookPresets(); }
   };
 
   let told = '';
@@ -1079,7 +1183,10 @@
     f.small.value = set.small;
     f.other.value = set.other;
     for (const q of f.mode) q.checked = q.value === set.mode;
+    for (const q of f.move) q.checked = q.value === set.move;
     for (const q of f.where) q.checked = q.value === set.where;
+    f.feedback.checked = set.feedback;
+    f.volumeMeow.checked = set.volumeMeow;
     f.lag.value = -set.lag;
     f.sound.value = set.sound;
     f.dnd.checked = set.dnd;
@@ -1087,19 +1194,73 @@
     f.visit.checked = set.visit;
     if (document.activeElement !== f.myname) f.myname.value = set.name;
     cats[me].motion.tune.lag = set.lag;
+    if (f.cursor) for (const q of f.cursor) q.checked = q.value === set.cursor;
+    if (f.cursorSize) { f.cursorSize.value = set.cursorSize; f.cursorSize.disabled = set.cursor === 'system'; }
+    if (f.cursorStroke) { f.cursorStroke.value = set.cursorStroke; f.cursorStroke.disabled = set.cursor === 'system'; }
+    if (f.cursorColor) { if (f.cursorColor.value !== set.cursorColor) f.cursorColor.value = set.cursorColor; f.cursorColor.disabled = set.cursor === 'system'; }
+    const colorRow = $('cursorcolorrow');
+    if (colorRow) colorRow.classList.toggle('cursor-off', set.cursor === 'system');
+    const presets = $('cursorpresets');
+    if (presets) for (const b of presets.querySelectorAll('[data-color]')) {
+      b.disabled = set.cursor === 'system';
+      const on = b.dataset.color === set.cursorColor;
+      if (b.classList.contains('on') !== on) b.classList.toggle('on', on);
+      if (b.getAttribute('aria-pressed') !== String(on)) b.setAttribute('aria-pressed', String(on));
+    }
+    if ($('cursorcolorreset')) $('cursorcolorreset').disabled = set.cursor === 'system';
   }
+  // Fill colour presets + reset are buttons (type=color goes through the input listener below).
+  const applyCursorColor = (raw) => {
+    set.cursorColor = Cursor ? Cursor.normalizeColor(raw) : '#cf2b37';
+    showSettings();
+    if (cursorCtl) cursorCtl.previewOnly();
+    keep();
+  };
+  if ($('cursorpresets')) $('cursorpresets').addEventListener('click', (e) => {
+    const b = e.target.closest && e.target.closest('[data-color]');
+    if (b && !b.disabled) applyCursorColor(b.dataset.color);
+  });
+  if ($('cursorcolorreset')) $('cursorcolorreset').addEventListener('click', (e) => {
+    e.preventDefault();
+    if (!$('cursorcolorreset').disabled) applyCursorColor(Cursor ? Cursor.COLOR_DEFAULT : '#cf2b37');
+  });
   $('settings').addEventListener('input', (e) => {
     const f = $('settings');
     const n = e.target.name;
     if (n === 'small' || n === 'other') set[n] = fin(f[n].value, 0.25, 1, set[n]);
     else if (n === 'where') { live(e.target.value); return; }
     else if (n === 'mode') { setMode(e.target.value); return; }
+    else if (n === 'move') setMove(e.target.value);
+    else if (n === 'feedback') {
+      set.feedback = f.feedback.checked;
+      if (!set.feedback) {
+        pointer.wheel.clear();
+        clearTimeout(wheelTimer);
+        wheelTimer = 0;
+      }
+    } else if (n === 'volumeMeow') set.volumeMeow = f.volumeMeow.checked;
     else if (n === 'lag') set.lag = fin(-f.lag.value, 0.03, 0.18, set.lag);
     else if (n === 'sound') { set.sound = Sound.volume = fin(f.sound.value, 0, 1, set.sound); noise(me, 'meow', { every: 0.5 }); }
     else if (n === 'dnd' || n === 'visit' || n === 'screens') set[n] = f[n].checked;
     else if (n === 'myname') { if (e.isComposing) return; set.name = f.myname.value.trim().slice(0, 8); net.send({ t: 'name', n: set.name }); }
     else if (n === 'net') { showPair(); return; }
     else if (n === 'theircode') return;
+    else if (n === 'cursor') {
+      if (Cursor && Cursor.CURSOR_STYLES.includes(e.target.value)) set.cursor = e.target.value;
+      showSettings();
+      if (cursorCtl) cursorCtl.userChanged();
+    } else if (n === 'cursorSize') {
+      set.cursorSize = fin(f.cursorSize.value, 0.75, 1.5, 1);
+      if (cursorCtl) cursorCtl.previewOnly();
+    } else if (n === 'cursorStroke') {
+      set.cursorStroke = Cursor && Cursor.CURSOR_STROKES.includes(f.cursorStroke.value) ? f.cursorStroke.value : 'auto';
+      if (cursorCtl) cursorCtl.previewOnly();
+    } else if (n === 'cursorColor') {
+      // Reject anything that is not strict #rrggbb (keeps previous valid colour).
+      if (Cursor && Cursor.isCursorColor(f.cursorColor.value)) set.cursorColor = Cursor.normalizeColor(f.cursorColor.value);
+      showSettings();
+      if (cursorCtl) cursorCtl.previewOnly();
+    }
     cats[me].motion.tune.lag = set.lag;
     if (n === 'small' || n === 'other') { trying = { small: 0, other: 0, [n]: clock + 1.2 }; if (set.mode === 'work') tellState(); }
     keep();
@@ -1122,14 +1283,14 @@
     return { id: q.id, el, c, done: false };
   });
   function showLooks() {
-    if (peer || met) whose = 'me';
+    if (peer) whose = 'me';
     for (const b of $('whose').children) {
       b.setAttribute('aria-pressed', String(b.dataset.whose === whose));
-      if (b.dataset.whose === 'mate') b.disabled = peer || met;
+      if (b.dataset.whose === 'mate') b.disabled = peer;
     }
-    const now = whose === 'me' ? cats[me].name : cats[you()].name;
+    const now = whose === 'me' ? lookStore.get('me').base : lookStore.get('mate').base;
     for (const q of faces) q.el.setAttribute('aria-pressed', String(q.id === now));
-    $('lookhint').textContent = whose === 'mate' ? '配对前，由另一只陪练猫陪你' : peer ? `${ta()}在自己那边选择黑猫或大橘` : '核心版精选黑猫与大橘';
+    $('lookhint').textContent = whose === 'mate' ? '离线伙伴的外观仅保存在本机' : peer ? `${ta()}在自己那边的「外观」页修改形象` : '10 种品种，更多颜色与体型请到「外观」页';
   }
   function drawFace() {
     const q = faces.find((z) => !z.done);
@@ -1148,17 +1309,287 @@
     g.drawImage(tiny, 62 - VIEW.left * k2, 118 - VIEW.up * k2);
   }
   $('whose').onclick = (e) => { const b = e.target.closest('button'); if (b && !b.disabled) { whose = b.dataset.whose; Sound.play('tick'); showLooks(); } };
+  // Explicit breed click (including re-selecting the current breed): always the fixed standard
+  // coat of that breed, never a rolled seed. Old saves keep their explicit seed until the user
+  // either picks a breed or presses 恢复标准款.
+  function chooseBreedFor(who, base) {
+    const side = who === 'mate' && !peer ? 'mate' : 'me';
+    return applyLocalLook(side, { base }, { immediate: true });
+  }
+
   $('looks').onclick = (e) => {
     const b = e.target.closest('button');
-    if (!b || !L.has(b.dataset.look)) return;
-    set[whose === 'me' ? 'look' : 'mate'] = b.dataset.look;
-    keep();
-    dress();
-    showLooks();
+    if (!b || !A.isBreedId(b.dataset.look, L)) return;
+    chooseBreedFor(whose, b.dataset.look);
     const slot = whose === 'me' ? me : you();
-    if (whose === 'me') net.send({ t: 'look', id: b.dataset.look });
     setTimeout(() => noise(slot, 'meow'), 160);
   };
+
+  // --- 外观页：10 品种 + 自由配色/体型滑杆 + 本地预设 + 实时预览 ---
+  buildLookBreeds();
+  let previewGl = null;
+  let previewR = null;
+  let previewCanvas = null;
+  let previewCtx = null;
+  let lookHintText = '';
+  let lookHintTimer = 0;
+
+  function lookSide() { return lookWho === 'mate' && !peer ? 'mate' : 'me'; }
+  function buildLookBreeds() {
+    const wrap = $('look-breeds');
+    if (wrap.children.length) return;
+    for (const q of L.LIST) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.breed = q.id;
+      b.textContent = q.name;
+      wrap.append(b);
+    }
+  }
+  function flashLookHint(text) {
+    lookHintText = text;
+    clearTimeout(lookHintTimer);
+    lookHintTimer = setTimeout(() => { lookHintText = ''; syncLookEditor(); }, 2400);
+    $('look-hint').textContent = text;
+  }
+  function renderLookPresets() {
+    const wrap = $('look-presets');
+    wrap.replaceChildren(...lookStore.listPresets().map((p) => {
+      const row = document.createElement('div');
+      row.className = 'look-preset-item';
+      row.dataset.presetId = p.id;
+      const label = document.createElement('span');
+      label.className = 'look-preset-label';
+      label.textContent = p.name;
+      label.title = p.name;
+      const apply = document.createElement('button');
+      apply.type = 'button';
+      apply.className = 'look-preset-apply';
+      apply.textContent = '复用';
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'look-preset-del';
+      del.textContent = '删除';
+      del.setAttribute('aria-label', '删除预设 ' + p.name);
+      row.append(label, apply, del);
+      return row;
+    }));
+  }
+  let previewDirty = true;
+  function drawLookPreview() {
+    if (!previewGl) {
+      previewGl = document.createElement('canvas');
+      previewR = window.CatRender.create(previewGl, 'custom-preview');
+      previewCanvas = $('look-preview');
+      previewCtx = previewCanvas.getContext('2d');
+    }
+    if (previewDirty) {
+      A.installSlot(L, 'custom-preview', lookStore.get(lookSide()));
+      previewR.coat('custom-preview');
+      previewDirty = false;
+    }
+    const pose = { ...P.SIT, headYaw: 0.22 + Math.sin(clock * 0.8) * 0.12, headRoll: -0.05 + Math.sin(clock * 0.6) * 0.03 };
+    const shape = P.solve(pose, -0.5, L.build('custom-preview'));
+    const k = 1.0;
+    previewR.render(shape, k, 0, 0, 2, 0.4);
+    if (!previewCtx) return;
+    previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+    previewCtx.drawImage(previewGl, previewCanvas.width / 2 - VIEW.left * k, previewCanvas.height - 30 - VIEW.up * k);
+  }
+  function syncLookEditor() {
+    previewDirty = true;
+    if (!$('tab-look')) return;
+    if (peer && lookWho === 'mate') lookWho = 'me';
+    const side = lookSide();
+    const cur = lookStore.get(side);
+    for (const b of $('look-who').querySelectorAll('button[data-look-who]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.lookWho === side));
+      if (b.dataset.lookWho === 'mate') b.disabled = !!peer;
+    }
+    $('look-target-hint').textContent = peer
+      ? side === 'me' ? '已联机：你的修改实时同步给 TA；对方外观由 TA 自己设置' : '已联机，不能修改对方外观'
+      : side === 'mate' ? '正在编辑离线伙伴外观（仅保存在本机）' : '正在编辑我的猫外观（联机后自动同步给对方）';
+    for (const b of $('look-breeds').querySelectorAll('button[data-breed]')) b.setAttribute('aria-pressed', String(b.dataset.breed === cur.base));
+    // 恢复标准款只针对还留着旧显式 seed 的奶牛/三花：其它情况本来就已经是标准款。
+    $('look-standard').hidden = !(A.hasPatternSeed(cur.base) && A.isSeedInt(cur.seed));
+    $('look-paint').disabled = !!paintSession;
+    for (const k of ['fur', 'accent', 'eye']) {
+      const el = $('look-' + k);
+      if (el.value.toLowerCase() !== cur[k]) el.value = cur[k];
+    }
+    for (const k of ['body', 'pupil', 'fluff']) {
+      const el = $('look-' + k);
+      if (Number(el.value) !== cur[k]) el.value = String(cur[k]);
+      $('look-' + k + '-val').textContent = Math.round(cur[k] * 100) + '%';
+    }
+    $('look-hint').textContent = lookHintText || '预设保存在本机；手绘花色点「保存」后才发给对方，不发送指针信息。';
+    if (!$('tab-look').hidden) { try { drawLookPreview(); } catch (e) { console.error(e); } }
+  }
+  function commitLookControl() {
+    lookStore.commit();
+    keep();
+    if (lookSide() === 'me') lookSync.flush();
+  }
+
+  // Mac 原生侧 feel 只有 3s 租期（desk_macos.rs 的 HIT_TIMEOUT）。编辑时不依赖主循环/原生光标消息
+  // 驱动 sense()，单开一个只在编辑期间存在的定时器无条件续租；关闭与异常都必须清理。
+  function stopPaintFeelTimer() {
+    if (paintLeaseTimer !== null) { clearInterval(paintLeaseTimer); paintLeaseTimer = null; }
+  }
+  function startPaintFeelTimer() {
+    stopPaintFeelTimer();
+    if (!DESK || !MAC) return; // 只有 Mac 的 HIT 会过期；其它平台沿用 sense() 即可
+    paintLeaseTimer = setInterval(() => {
+      if (!paintSession || !DESK) { stopPaintFeelTimer(); return; }
+      felt = JSON.stringify([true, null]);
+      feltAt = performance.now();
+      onMine = false;
+      desk('feel', { solid: true, own: null });
+      document.body.classList.remove('reach');
+    }, 600);
+  }
+
+  // 手绘花色编辑器（src/paint-editor.js）。它的保存流程是先 onSave(paint)、再 close() 触发 onClose()，
+  // 这里两种顺序都兼容：写数据与发网络只在 onSave 里做（未保存不发网），
+  // onClose 只恢复桌面穿透、系统指针、焦点与设置面板，且必须幂等。
+  function openPaintEditor() {
+    if (paintSession) return paintSession.handle;
+    const E = window.CatPaintEditor;
+    if (!E || typeof E.open !== 'function') { flashLookHint('绘制组件未加载，请检查 paint-editor.js'); return null; }
+    const side = lookSide(); // 'mate' 只在离线时可达；联机时一定是 'me'
+    const wasSettings = wish.open === 'set';
+    const settingsTab = (document.querySelector('#tabs [aria-selected="true"]') || {}).dataset;
+    const session = { side, handle: null, done: false };
+    paintSession = session;
+    closeMenu(); // 收掉菜单/设置浮层，避免编辑器背后还挂着会抢指针的面板
+    try { if (press) letUp(); } catch {}
+    try { letGo(true); } catch {}
+    try { endHand(); } catch {}
+    document.body.classList.add('paint-editing');
+    // 编辑期间不隐藏系统光标；桌面下整窗变为实心可点，并把键盘焦点切过来好让 Esc/撤销生效。
+    if (cursorCtl) cursorCtl.sync();
+    if (DESK) { keyboard(true, true); sense(); }
+    startPaintFeelTimer();
+    const onClosed = () => {
+      if (session.done) return;
+      session.done = true;
+      stopPaintFeelTimer();
+      if (paintSession === session) paintSession = null;
+      document.body.classList.remove('paint-editing');
+      if (DESK) keyboard(false);
+      if (cursorCtl) cursorCtl.sync();
+      felt = '';
+      sense();
+      if (wasSettings) openSettings(settingsTab && settingsTab.tab || 'look');
+      else { syncLookEditor(); showLooks(); }
+    };
+    try {
+      session.handle = E.open({
+        look: lookStore.get(side),
+        onSave: (paint) => {
+          // 离线伙伴的画途中对方联机：对方的花色归对方自己管，这次离线改动直接放弃，不写也不发。
+          if (side === 'mate' && peer) {
+            flashLookHint('对方已联机，离线伙伴的这次花色改动已放弃（未发送）');
+            return;
+          }
+          // An empty overlay restores the breed markings unless plain fur was explicitly chosen.
+          if (paint?.plain === false && Array.isArray(paint.marks) && !paint.marks.length) paint = null;
+          if (applyLocalLook(side, { ...lookStore.get(side), paint }, { immediate: true, requireSave: true }) === false) return false;
+          flashLookHint(side === 'me' && paint?.marks?.length > A.LOOK_REMOTE_MAX_POINTS
+            ? '花色已保存到本机，笔迹过多，联机时对方只会看到基础外观'
+            : '手绘花色已保存');
+        },
+        onClose: onClosed,
+      });
+    } catch (err) {
+      console.error(err);
+      onClosed();
+      flashLookHint('绘制编辑器打开失败');
+      return null;
+    }
+    if (!session.done) $('look-paint').disabled = true;
+    return session.handle;
+  }
+
+  $('tab-look').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b || b.disabled) return;
+    const side = lookSide();
+    if (b.dataset.lookWho) {
+      if (b.dataset.lookWho === 'mate' && peer) return;
+      lookWho = b.dataset.lookWho === 'mate' ? 'mate' : 'me';
+      Sound.play('tick');
+      syncLookEditor();
+      showLooks();
+      return;
+    }
+    if (b.dataset.breed && A.isBreedId(b.dataset.breed, L)) {
+      chooseBreedFor(side, b.dataset.breed);
+      setTimeout(() => noise(side === 'me' ? me : you(), 'meow'), 160);
+      return;
+    }
+    if (b.id === 'look-standard') {
+      const cur = lookStore.get(side);
+      if (!A.isSeedInt(cur.seed)) return;
+      const next = { ...cur };
+      delete next.seed; // 只去掉旧 seed，保留配色、体型与手绘笔迹
+      applyLocalLook(side, next, { immediate: true });
+      flashLookHint('已恢复标准款花纹');
+      return;
+    }
+    if (b.id === 'look-paint') {
+      openPaintEditor();
+      return;
+    }
+    if (b.id === 'look-reset') {
+      applyLocalLook(side, { base: lookStore.get(side).base }, { immediate: true });
+      flashLookHint('已恢复当前品种默认配色与体型');
+      return;
+    }
+    if (b.id === 'look-save') {
+      const input = $('look-preset-name');
+      const saved = lookStore.savePreset(input.value, side);
+      if (!saved) {
+        flashLookHint('预设未保存，请检查本机存储空间后重试');
+        return;
+      }
+      input.value = '';
+      renderLookPresets();
+      flashLookHint(`已保存本地预设「${saved.name}」（仅本机可见）`);
+      return;
+    }
+    const row = b.closest('[data-preset-id]');
+    if (!row) return;
+    if (b.classList.contains('look-preset-apply')) {
+      const look = lookStore.applyPreset(row.dataset.presetId, side);
+      if (look) {
+        applyLocalLook(side, look, { immediate: true });
+        flashLookHint('已套用本地预设外观');
+      }
+    } else if (b.classList.contains('look-preset-del')) {
+      lookStore.deletePreset(row.dataset.presetId);
+      renderLookPresets();
+      flashLookHint('已删除本地预设');
+    }
+  });
+  $('tab-look').addEventListener('input', (e) => {
+    e.stopPropagation();
+    const t = e.target;
+    const keys = { 'look-fur': 'fur', 'look-accent': 'accent', 'look-eye': 'eye', 'look-body': 'body', 'look-pupil': 'pupil', 'look-fluff': 'fluff' };
+    const key = keys[t.id];
+    if (!key) return;
+    const raw = { ...lookStore.get(lookSide()), [key]: key === 'fur' || key === 'accent' || key === 'eye' ? t.value : Number(t.value) };
+    applyLocalLook(lookSide(), raw, { persistNow: false });
+  });
+  $('tab-look').addEventListener('change', (e) => {
+    e.stopPropagation();
+    commitLookControl();
+  });
+  $('tab-look').addEventListener('submit', (e) => e.preventDefault());
+  $('look-preset-name').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $('look-save').click(); }
+  });
+  window.addEventListener('pagehide', () => { try { lookStore.commit(); keep(); } catch {} });
   $('settings').onsubmit = (e) => e.preventDefault();
   $('shut').onclick = () => closeMenu();
   let trying = { small: 0, other: 0 };
@@ -1271,6 +1702,7 @@
     }
   }
   function track(e) {
+    if (cursorCtl) cursorCtl.move(e.clientX, e.clientY);
     const p = toStage(e.clientX, e.clientY);
     if (DESK) { const v = view(); p.x = clamp(p.x, v.l + 6, v.r - 6); p.y = clamp(p.y, v.top + 6, H - 2); }
     input[me].x = p.x;
@@ -1291,9 +1723,10 @@
     return p;
   }
   function roam(e) {
+    if (paintSession) return; // 编辑器打开时鼠标不遛猫
     const p = track(e);
     if (press) press.run = max(press.run, hypot(p.x - press.x, p.y - press.y));
-    if (!hold && !press && !e.buttons) { const kind = cats[me].motion.feel(p.x, p.y); if (kind) doAct(kind); }
+    if (set.feedback && !hold && !press && !e.buttons) { const kind = cats[me].motion.feel(p.x, p.y); if (kind) doAct(kind); }
     if (hand) {
       hand.run += abs(p.x - hand.x);
       hand.x = p.x;
@@ -1311,6 +1744,7 @@
   }
   addEventListener('pointermove', roam, { passive: true });
   addEventListener('pointerdown', (e) => {
+    if (paintSession) return; // 交给 #paint-editor 自己处理，绝不落到猫身上
     const p = track(e);
     const ui = e.target.closest && e.target.closest('.float, .bar, #letter');
     if (!ui) { closeMenu(); closeLetter(); }
@@ -1324,7 +1758,7 @@
       return;
     }
     if (!t) {
-      tap(p, true);
+      tap(p, true, 'dom');
       const bar = press && !DESK && e.target.closest && e.target.closest('.note header');
       if (bar) {
         const el = bar.parentElement;
@@ -1343,14 +1777,16 @@
     if (t.kind === 'rope') { ask({ t: 'grab', kind: 'rope', end: t.end }); hold.asked = true; }
     document.body.classList.add('holding');
   }, true);
-  function tap(p, here = false) {
+  function tap(p, here = false, source = 'dom') {
+    const now = performance.now();
+    if (!pointer.clicks.accept(source, now)) return;
     letUp();
     const w = world.state;
     const o = cats[you()];
     const b = o.motion.body;
     const onIt = set.mode !== 'work' && hypot(p.x - b.x, p.y - b.y + 45 * o.size) < 90 * o.size;
-    doAct('swat', 1);
-    if (onIt && cats[me].size > 0.8 && !(w.rope && w.rope.tug)) {
+    if (set.feedback) doAct('swat', pointer.clicks.nextPaw(now));
+    if (set.feedback && onIt && cats[me].size > 0.8 && !(w.rope && w.rope.tug)) {
       cats[you()].motion.bump((b.x >= p.x ? 1 : -1) * 160, 0, 0.5);
       if (peer && set.where === 'follow') net.send({ t: 'touch', how: 'punch' });
     }
@@ -1375,16 +1811,19 @@
   }
   for (const n of ['pointerup', 'pointercancel', 'blur']) {
     addEventListener(n, (e) => {
+      if (paintSession) return;
       if (press && press.here && (n !== 'pointerup' || e.button === 0)) letUp();
       letGo();
       endHand();
     });
   }
   addEventListener('pointermove', (e) => {
+    if (paintSession) return;
     if (press && press.here && !(e.buttons & 1)) letUp();
     else if (pulls) moveNote(e);
   }, { passive: true });
   addEventListener('contextmenu', (e) => {
+    if (paintSession) return; // 编辑器 root 自己 preventDefault；不弹猫菜单
     const p = toStage(e.clientX, e.clientY);
     if (e.target.closest('input, textarea') || e.target.closest('#settings, #letter')) return;
     e.preventDefault();
@@ -1397,16 +1836,67 @@
       tapAway(q);
     } else if (set.mode === 'work') return;
     else if (onCat(p)) openPlace();
-    else { doAct('swat', -1); openMenu(); }
+    else { if (set.feedback) doAct('swat', -1); openMenu(); }
   }, true);
-  addEventListener('dblclick', (e) => { if (onCat(toStage(e.clientX, e.clientY)) && !e.target.closest('.float')) doAct('meow'); });
+  addEventListener('dblclick', (e) => { if (paintSession) return; if (set.feedback && onCat(toStage(e.clientX, e.clientY)) && !e.target.closest('.float')) doAct('meow'); });
   let wheelAt = 0;
-  addEventListener('wheel', (e) => { if (!e.ctrlKey && !e.target.closest('.note, #settings')) wheel(e.deltaY * (e.deltaMode === 1 ? 33 : 1)); }, { passive: true });
-  function wheel(px) {
-    cats[me].motion.scroll(px);
-    if (performance.now() - wheelAt > 120) { wheelAt = performance.now(); if (peer && myState !== 'dnd') net.send({ t: 'act', name: 'scroll', arg: clamp(px, -300, 300) }); }
+  let wheelTimer = 0, volumeAt = -Infinity;
+  function emitWheel(px) {
+    if (!set.feedback || gone || paintSession) return;
+    const q = clamp(px, -300, 300);
+    if (!q) return;
+    cats[me].motion.scroll(q);
+    if (performance.now() - wheelAt > 120) {
+      wheelAt = performance.now();
+      if (peer && myState !== 'dnd') net.send({ t: 'act', name: 'scroll', arg: q });
+    }
   }
+  function pumpWheel(at = performance.now()) {
+    if (!set.feedback || gone || paintSession) {
+      pointer.wheel.clear();
+      if (wheelTimer) { clearTimeout(wheelTimer); wheelTimer = 0; }
+      return;
+    }
+    const out = pointer.wheel.flush(at);
+    if (out !== null) emitWheel(out);
+    if (pointer.wheel.pending()) {
+      if (!wheelTimer) wheelTimer = setTimeout(() => { wheelTimer = 0; pumpWheel(performance.now()); }, 30);
+    } else if (wheelTimer) {
+      clearTimeout(wheelTimer);
+      wheelTimer = 0;
+    }
+  }
+  function queueWheel(px) {
+    if (!set.feedback || gone || paintSession) return;
+    const out = pointer.wheel.push(px, performance.now());
+    if (out !== null) emitWheel(out);
+    if (pointer.wheel.pending() && !wheelTimer) wheelTimer = setTimeout(() => { wheelTimer = 0; pumpWheel(performance.now()); }, 30);
+  }
+  function middleFeedback() {
+    if (!set.feedback || gone || typing || wish.open === 'set' || hold || hand || dangle || press || nuzzleOn > clock) return;
+    if (!pointer.middle.accept(performance.now())) return;
+    closeMenu();
+    closeLetter();
+    playAct(me, 'swat', 0);
+  }
+  function volumeChanged() {
+    if (!set.volumeMeow || !set.feedback || gone) return;
+    const now = performance.now();
+    if (now - volumeAt < 320) return;
+    volumeAt = now;
+    noise(me, 'meow', { every: 0.45, gain: 0.8 });
+  }
+  addEventListener('auxclick', (e) => {
+    if (paintSession) return;
+    if (e.button !== 1 || !e.target.closest || e.target.closest('input, textarea, select, button, a, label, .float, .bar, .note, #letter, #settings')) return;
+    middleFeedback();
+  });
+  addEventListener('wheel', (e) => {
+    if (paintSession) return;
+    if (!e.ctrlKey && e.target.closest && !e.target.closest('.note, #settings')) queueWheel(e.deltaY * (e.deltaMode === 1 ? 33 : 1));
+  }, { passive: true });
   addEventListener('keydown', (e) => {
+    if (paintSession) return; // Esc / 快捷键归编辑器处理
     lastInput = performance.now();
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') { closeMenu(); closeLetter(); }
@@ -1427,9 +1917,27 @@
   let gone = false;
   let wake = '';
   const mouse = { x: 0, y: 0, raw: '' };
+  // Custom pointer marker / native hide-lease. Purely local; never sent over net.
+  cursorCtl = Cursor ? Cursor.createController({
+    settings: set,
+    desk: DESK,
+    os: MAC ? 'mac' : DESK ? 'win' : 'web',
+    invoke: DESK && MAC ? (name, args) => window.__TAURI__.core.invoke(name, args) : null,
+    win: window,
+    doc: document,
+    root: $('cursor-mark'),
+    note: $('cursor-note'),
+    hint: $('cursorhint'),
+    preview: $('cursor-preview-mark'),
+    stage: $('cursor-stage'),
+    body: document.body,
+    isBlocked: () => !!paintSession || !!wish.open || gone || set.mode === 'away' || !$('letter').hidden,
+  }) : null;
+  if (cursorCtl) cursorCtl.attach();
   const inside = () => mouse.x >= 0 && mouse.y >= 0 && mouse.x < innerWidth && mouse.y < innerHeight;
   const TEXT = 'input[type=text], #theircode, #text';
   function keyboard(on, take = false) {
+    if (paintSession && !on) return Promise.resolve(); // 编辑途中焦点归编辑器（Esc/快捷键），onClosed 清空后再释放
     typeTill = take ? performance.now() + 900 : 0;
     if (on !== typed || take) { typed = on; return desk('focus', { on, take }); }
     return Promise.resolve();
@@ -1443,6 +1951,19 @@
   }
   function sense() {
     if (!DESK) return;
+    if (paintSession) {
+      // 整块大面板都在本窗口内：强制实心、不标 own，保证点击/滚轮不会穿到桌面或猫身上。
+      const now = JSON.stringify([true, null]);
+      const at = performance.now();
+      onMine = false;
+      if (now !== felt || MAC && at - feltAt >= 800) {
+        felt = now;
+        feltAt = at;
+        desk('feel', { solid: true, own: null });
+        document.body.classList.remove('reach');
+      }
+      return; // 不在这里改 keyboard：打开时已用 keyboard(true, true) 拿好焦点
+    }
     const p = input[me];
     const el = inside() && (wish.open || !$('letter').hidden) ? document.elementFromPoint(mouse.x, mouse.y) : null;
     const solid = !gone && !!(hold || hand || press && press.here || el && el.closest('.float, #letter') || inside() && (under(p) || petting >= 1 && on(you(), p, 8) || MAC && set.mode !== 'work' && nearMine(p) < 1));
@@ -1470,7 +1991,9 @@
   function setMode(m) {
     if (!MODES.has(m)) return;
     clearTimeout(leaving);
+    resetFree();
     set.mode = m;
+    if (cursorCtl) cursorCtl.sync();
     typing = false;
     keep();
     showSettings();
@@ -1487,17 +2010,27 @@
   }
   function hear(m) {
     if (typeof m !== 'string' || !m.length) return;
+    if (paintSession) {
+      // 编辑途中仍然忽略桌面来的点击/滚轮/按键/光标跟随，只保留指针前后景状态同步。
+      if (m === 'cursor:front' || m === 'cursor:back') { if (cursorCtl) cursorCtl.frontMessage(m); }
+      return;
+    }
+    const native = Pointer.parseNative(m);
+    if (native && native.type === 'volume') { volumeChanged(); return; }
+    if (native && native.type === 'middle') { middleFeedback(); return; }
     const [x] = m.slice(1).split(' ').map(Number);
     const p = input[me];
-    if (m === 'a') { lastInput = performance.now(); return; }
+    if (m === 'cursor:front' || m === 'cursor:back') { if (cursorCtl) cursorCtl.frontMessage(m); return; }
+    else if (m === 'a') { lastInput = performance.now(); return; }
     if (m === 'next') { setMode({ stay: 'work', work: 'away', away: 'stay' }[set.mode]); return; }
     if (MODES.has(m)) { setMode(m); return; }
     if (/^(menu|pair|set)$/.test(m) && set.mode === 'away') setMode('stay');
     if (m === 'back' || /^(menu|pair|set)$/.test(m)) lastInput = performance.now();
-    if (m === 'menu' || m[0] === 'b') typing = false;
+    if (m === 'menu' || (native && (native.type === 'left' || native.type === 'right'))) typing = false;
     if (m === 'menu') { if (wish.open === 'menu' || wish.open === 'set') closeMenu(); else if (gone) wake = 'menu'; else openMenu(); }
     else if (m === 'pair' || m === 'set') { if (gone) wake = m; else openSettings(m === 'pair' ? 'pair' : undefined); }
     else if (m === 'hide' || m === 'back') {
+      resetFree();
       gone = m === 'hide';
       if (gone) {
         closeMenu();
@@ -1516,6 +2049,7 @@
         else if (action) openSettings(action === 'pair' ? 'pair' : undefined);
         sense();
       }
+      if (cursorCtl) cursorCtl.sync();
     } else if (m === 'k') { lastInput = performance.now(); if (!wish.open) { typing = true; typedAt = lastInput; } }
     else if (m[0] === 'c') {
       const [cx, cy] = m.slice(1).split(' ').map(Number);
@@ -1523,23 +2057,25 @@
         mouse.raw = m;
         mouse.x = cx / devicePixelRatio;
         mouse.y = cy / devicePixelRatio;
+        if (cursorCtl) cursorCtl.move(mouse.x, mouse.y);
         roam({ clientX: mouse.x, clientY: mouse.y, buttons: 0 });
         comeBack(0);
         sense();
         tell(true);
       }
     } else if (m[0] === 'b') {
+      if (!native || !['left', 'middle', 'right'].includes(native.type)) return;
       lastInput = performance.now();
       if (wish.open !== 'set') closeMenu();
       closeLetter();
-      if (x === 0) tap(p);
-      else if (x === 2) doAct('swat', -1);
+      if (native.type === 'left') tap(p, false, 'native');
+      else if (set.feedback) doAct('swat', -1);
     } else if (m === 'u0') {
       if (press && !press.here) letUp();
     } else if (m[0] === 'f') {
       const q = m.slice(1).split(' ').map((v) => Number(v) / devicePixelRatio);
       if (press && q.length === 4 && q.every(Number.isFinite)) shift.see(toRect(...q));
-    } else if (m[0] === 'w' && Number.isFinite(x)) wheel(-x / 1.2);
+    } else if (native && native.type === 'wheel') queueWheel(-native.value / 1.2);
   }
   if (DESK) {
     document.body.classList.add('desk');
@@ -1585,6 +2121,40 @@
     const s = c.motion.tune.scale;
     if (hypot((p.x - b.x) / (rx + 30 * s), (p.y - b.y + 40 * o.size) / (45 + 65 * o.size)) >= 1) return p;
     return { x: b.x + (c.motion.body.x < b.x ? -1 : 1) * (rx - 40 * s), y: b.y + 3 };
+  }
+  function sightBounds() {
+    const b = both();
+    return { l: b.l, r: b.r, top: b.top, bottom: H };
+  }
+  function localTarget(playing, led) {
+    const mine = cats[me], other = cats[you()], p = input[me];
+    const scale = mine.motion.tune.scale;
+    if (set.move === 'near') {
+      pointer.wasLed = false;
+      const q = Pointer.nearTarget(p, mine.motion.body, sightBounds(), { side: pointer.nearSide, scale });
+      pointer.nearSide = q.side;
+      return { x: q.x, y: q.y };
+    }
+    if (set.move === 'free') {
+      const now = performance.now();
+      const idle = (now - lastInput) / 1000;
+      // Returning from partner-led (`led`) keeps the last roamed point instead of
+      // snapping back to the local cursor before it has settled.
+      const returning = pointer.wasLed;
+      pointer.wasLed = false;
+      if (!returning && idle < 2.6) {
+        resetFree();
+      } else {
+        const blocked = !!(wish.open || hold || hand || dangle || press || pushes[me] || gone || typing || mine.cover || nuzzleOn > clock || playing);
+        const asleep = !!(mine.motion.lying || mine.motion.asleep);
+        const q = pointer.roam.tick({ now, idle: returning ? max(idle, 2.6) : idle, blocked, asleep, current: mine.motion.body, scale, sinE: P.SIN_E, bounds: sightBounds(), random: Math.random });
+        if (q) freeTarget = q;
+      }
+      if (freeTarget) return freeTarget;
+    } else if (pointer.wasLed) {
+      pointer.wasLed = false;
+    }
+    return beside(mine, other, p);
   }
   const myGirth = () => (set.mode === 'work' ? max(set.small, set.other) : 1);
   const girth = () => max(myGirth(), peerGirth);
@@ -1671,9 +2241,12 @@
     } else if (mine.cover || taken) { onOwn = 0; mine.motion.waiting = false; }
     else {
       mine.motion.tune.sleepAfter = 14;
-      const to = playing || pushes[me] && !led ? input[me] : led ? aside(dt) : beside(mine, other, input[me]);
+      // Pushing always chases the local pointer rather than near/free roaming or aside().
+      const pushing = !!pushes[me];
+      const to = playing || pushing ? input[me] : led ? aside(dt) : localTarget(playing, led);
+      const roaming = !playing && !pushing && !led && set.move === 'free' && freeTarget && to === freeTarget;
       const { x, y } = inSight(to);
-      mine.motion.tune.tight = led ? +(to !== spot) : +(to === input[me]);
+      mine.motion.tune.tight = led ? +(to !== spot) : roaming ? 0 : 1;
       onOwn = back.on && nearMine(input[me]) < 1 ? onOwn + dt : 0;
       mine.motion.waiting = back.on;
       other.motion.waiting = false;
@@ -1963,6 +2536,7 @@
 
   function frame(dt) {
     clock += dt;
+    pumpWheel(performance.now());
     const idle = (performance.now() - lastInput) / 1000;
     const s = set.dnd || gone ? 'dnd' : idle < 45 ? 'busy' : idle < 240 ? 'rest' : 'away';
     if (s !== myState) { myState = s; tellState(); }
@@ -2104,6 +2678,7 @@
     const pw = panel.size.w / 2;
     panel.update(dt, min(max(mx, pw + 16), innerWidth - pw - 16), min(max(my + (up ? -38 - ph : 38 + ph), ph + 14), innerHeight - ph - BAR - 12));
     if (wish.open === 'set' && !$('tab-cat').hidden) drawFace();
+    if (!paintSession && wish.open === 'set' && !$('tab-look').hidden) { try { drawLookPreview(); } catch {} }
     if (strip.open || strip.look.k > 0.01) strip.update(dt, mx, my + (up ? -72 : 72));
     const tug = w.rope && w.rope.tug ? w.rope : null;
     if (tug && !speech.has($('mine'))) {
@@ -2117,7 +2692,7 @@
       if (!known) say($('mine'), me, DESK ? '鼠标挪到我身上，点右键' : '点一下右键', DESK ? 4.4 : 3.2);
     }
     status();
-    const may = set.screens && !wish.open && !hold && !hand && !w.rope;
+    const may = set.screens && !wish.open && !paintSession && !hold && !hand && !w.rope;
     if (may !== roams) { roams = may; desk('roam', { on: may }); }
     sense();
     if (DESK && !greeted && ready && clock > 1.2) {
@@ -2132,7 +2707,7 @@
   let hintAt = 2;
   let hints = 0;
   let greeted = false;
-  const test = window.duo = { pushes, shift, get post() { return post; }, frame, world, cats, input, paused: false, get me() { return me; }, get host() { return host; }, get peer() { return peer; }, get rope() { return rope; }, get hold() { return hold; }, openMenu, openPlace, openSettings, dress, get bot() { return bot; }, get dangle() { return dangle; }, net, cloths, trip, far, sync, get led() { return led; }, live, get kept() { return keptAs; }, get peerState() { return [peerState, peerMode]; }, picks, set, hear, wish, get petting() { return petting; }, get level() { return level; } };
+  const test = window.duo = { pushes, shift, pointer, cursor: () => cursorCtl, middleFeedback, wheel: queueWheel, flushWheel: pumpWheel, setMove, volumeChanged, get post() { return post; }, frame, world, cats, input, paused: false, get me() { return me; }, get host() { return host; }, get peer() { return peer; }, get rope() { return rope; }, get hold() { return hold; }, openMenu, openPlace, openSettings, dress, get bot() { return bot; }, get dangle() { return dangle; }, net, cloths, trip, far, sync, get led() { return led; }, live, get kept() { return keptAs; }, get peerState() { return [peerState, peerMode]; }, picks, set, hear, wish, get petting() { return petting; }, get level() { return level; }, receiveNet: (m) => onNet(m), appearance: { store: lookStore, sync: lookSync, get peerLook() { return peerLook ? { ...peerLook } : null; }, get target() { return lookSide(); }, get slot() { return lookSide() === 'me' ? 'custom-me' : 'custom-mate'; } }, paint: { get isOpen() { return !!paintSession; }, get side() { return paintSession ? paintSession.side : null; }, open: openPaintEditor } };
   function loop(now) {
     requestAnimationFrame(loop);
     const gap = now - last;
@@ -2168,5 +2743,7 @@
   Sound.volume = set.sound;
   dress();
   showSettings();
+  renderLookPresets();
+  syncLookEditor();
   requestAnimationFrame(loop);
 })();
