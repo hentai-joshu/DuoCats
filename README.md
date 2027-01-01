@@ -1,3 +1,29 @@
+# DuoCats · macOS 与 Windows 双人版 0.2.0
+
+基于 [Atong18/DuoCats v0.1.0](https://github.com/Atong18/DuoCats) 的独立社区版本，保留 MIT 许可与原作者署名。
+
+**[下载双端客户端](https://github.com/hentai-joshu/DuoCats/releases/latest)**
+
+- Windows x64 下载 `DuoCats-Windows-x64.exe`，双击运行。需要 WebView2 Runtime。程序未购买代码签名证书。
+- Apple Silicon Mac 下载 `DuoCats-macOS-arm64.zip`，解压后打开 DuoCats。采用本地签名，未经 Apple 公证。请核对来源和 SHA256SUMS.txt。若系统提示无法验证开发者，可在确认来源后通过系统设置的隐私与安全性允许此次打开。
+- Windows 右键小猫进入设置，Mac 点击菜单栏小猫进入配对。一方私下发送 12 位配对码，另一方输入，按界面提示完成配对。切勿公开配对码。两人都需要打开应用，允许使用中继。
+- 双端新增断线重试、按配对对象隔离的待发队列和纸条回执。最多暂存 8 条，双方重新在线后发送。回执代表客户端接收，无法确认对方是否阅读。断开配对或换码会清除待发队列。旧版未绑定对象的纸条不会自动补发。
+- Mac 通过菜单栏隐藏或退出，不支持 Windows 全局键盘快捷键、打字避让和窗口边缘交互。升级前请退出旧版。
+
+## 构建与测试
+
+安装 Rust stable、Node.js 24 和对应平台的 Tauri 2 构建依赖。在项目根目录运行以下命令，或手动触发 Actions 的 Desktop packages。Mac 打包可在构建后运行 `bash scripts/package-macos.sh out`。
+
+```sh
+node --test tests/mail.test.cjs
+cargo test --manifest-path app/Cargo.toml --locked --release --features custom-protocol -- --test-threads=1
+cargo build --manifest-path app/Cargo.toml --locked --release --features custom-protocol
+```
+
+旧版兼容测试样本来自上游提交 `49a051f` 的 `src/net.js`。下方保留上游原版介绍，其中的下载和版本信息仅适用于上游 Windows 版。
+
+---
+
 # DuoCats · 双猫核心版 (`v0.1.0`)
 
 **两只小猫，两个指针，同一张温暖桌面。**

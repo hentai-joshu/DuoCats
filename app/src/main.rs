@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+#[path = "desk_macos.rs"]
+mod desk;
+#[cfg(windows)]
 mod desk;
 mod net;
 mod way;
@@ -23,11 +27,11 @@ async fn go(net: State<'_, Shared>, code: String, far: Option<String>, friend: O
 }
 
 #[tauri::command]
-async fn say(net: State<'_, Shared>, text: String) -> Result<(), ()> {
+async fn say(net: State<'_, Shared>, text: String, peer_id: String) -> Result<(), ()> {
     if let Some(n) = net.lock().await.as_ref() {
-        n.send(text).await;
+        return n.send(text, &peer_id).await;
     }
-    Ok(())
+    Err(())
 }
 
 fn own_folder(base: PathBuf) -> (PathBuf, Option<File>) {
@@ -64,20 +68,40 @@ fn main() {
         return missing_webview();
     }
     let has = |name: &str| std::env::args().any(|a| a == name);
-    let aside = has("--aside");
-    if !aside && !has("--new") && desk::already_running() {
+    let aside = cfg!(windows) && has("--aside");
+    let separate = has("--new");
+    if !aside && !separate && desk::already_running() {
         return;
     }
     tauri::Builder::default()
         .manage::<Shared>(Mutex::new(None))
         .invoke_handler(tauri::generate_handler![go, say, desk::desk, desk::feel, desk::mode, desk::focus, desk::tip, desk::roam, desk::quit])
         .setup(move |app| {
-            let (dir, lock) = own_folder(app.path().app_local_data_dir()?);
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            let (_dir, lock) = own_folder(app.path().app_local_data_dir()?);
             app.manage(lock);
-            let w = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("DuoCats 双猫")
-                .initialization_script("window.__DESK__ = true;")
-                .on_navigation(|to| matches!(to.scheme(), "http" | "https") && to.host_str() == Some("tauri.localhost"))
+                .initialization_script(if cfg!(target_os = "macos") {
+                    "window.__DESK__ = true; window.__MAC__ = true;"
+                } else {
+                    "window.__DESK__ = true;"
+                })
+                .on_navigation(|to| {
+                    #[cfg(target_os = "macos")]
+                    {
+                        return to.scheme() == "tauri" && to.host_str() == Some("localhost");
+                    }
+                    #[cfg(windows)]
+                    {
+                        return matches!(to.scheme(), "http" | "https") && to.host_str() == Some("tauri.localhost");
+                    }
+                    #[cfg(not(any(target_os = "macos", windows)))]
+                    {
+                        false
+                    }
+                })
                 .transparent(true)
                 .decorations(false)
                 .shadow(false)
@@ -87,10 +111,18 @@ fn main() {
                 .focused(false)
                 .focusable(false)
                 .position(-6000.0, 100.0)
-                .inner_size(1707.0, 912.0)
-                .data_directory(dir)
-                .additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --ignore-gpu-blocklist --enable-unsafe-swiftshader --autoplay-policy=no-user-gesture-required")
-                .build()?;
+                .inner_size(1707.0, 912.0);
+            #[cfg(target_os = "macos")]
+            {
+                builder = builder.accept_first_mouse(true).visible(false).incognito(separate);
+            }
+            #[cfg(windows)]
+            {
+                builder = builder.data_directory(_dir).additional_browser_args(
+                    "--disable-features=msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --ignore-gpu-blocklist --enable-unsafe-swiftshader --autoplay-policy=no-user-gesture-required",
+                );
+            }
+            let w = builder.build()?;
             desk::start(app.handle(), &w, aside)?;
             Ok(())
         })

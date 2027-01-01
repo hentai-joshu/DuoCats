@@ -10,7 +10,8 @@
   const { hypot, min, max, exp, atan2, floor, random, abs } = Math;
   const clamp = P.clamp;
   const fin = (v, lo, hi, fallback = 0) => (Number.isFinite(Number(v)) ? clamp(Number(v), lo, hi) : fallback);
-  const DESK = !!window.__DESK__;
+  const MAC = !!window.__MAC__;
+  const DESK = !!window.__DESK__ || MAC;
   const BAR = DESK ? 0 : 48;
   const SCALE = 1.2;
   const HOME = { x: W - 150, y: H - 6 };
@@ -244,6 +245,25 @@
   const net = window.Net.connect((m) => {
     if (!m || typeof m !== 'object' || typeof m.t !== 'string') return;
     if (m.t === 'hello') {
+      if (m.resetPeer) {
+        inbox = [];
+        world.state = { rope: null, ball: null };
+        shownBall = null;
+        fetch = null;
+        rope = null;
+        ropeId = 0;
+        $('text').value = '';
+        if (wish.open === 'write') closeMenu();
+        if (!$('letter').hidden) {
+          $('letter').hidden = true;
+          $('letter').querySelector('p').textContent = '';
+          $('letter').querySelector('footer').textContent = '';
+        }
+        peerName = '';
+        set.theirs = '';
+        theirs = null;
+        keep();
+      }
       if (!m.met) peerName = '';
       newTrip();
       keptAs = '';
@@ -350,7 +370,9 @@
       if (ev) happen(ev);
     } else if (m.t === 'blanket' || m.t === 'later') {
       const item = sanitizeInboxItem(m.t === 'blanket' ? { kind: 'blanket', at: m.at } : m);
-      if (item && inbox.length < 8) inbox.push(item);
+      if (!item || inbox.length >= 8) return false;
+      inbox.push(item);
+      return true;
     } else if (m.t === 'bare') {
       uncover(me);
     } else if (m.t === 'view' && m.v && typeof m.v === 'object') {
@@ -810,6 +832,7 @@
     nowStrip.show(340);
     try { localStorage.setItem('duo-cats.knows', '1'); } catch {}
   }
+  const sendFail = () => say($('mine'), me, net.pending >= 8 ? '没发出去：待发送的满 8 条了' : '没发出去：还没和 TA 配对或没连上', 3.8);
   function openPlace() {
     if ((!met && !ready) || dangle) return;
     closeMenu();
@@ -856,15 +879,18 @@
       cats[me].motion.thinking = true;
       $('text').value = '';
       sheetOfPaper.show(60);
-      keyboard(true, true);
+      const ready = keyboard(true, true);
       $('text').focus({ preventScroll: true });
+      if (MAC) ready.then(() => { if (wish.open === 'write') $('text').focus({ preventScroll: true }); });
       return;
     }
     if (kind === 'set') { openSettings(); return; }
     if (kind !== 'blanket') { ask({ t: 'drop', kind }); return; }
+    if (peer || met) {
+      const sent = net.send(peer ? { t: peerState === 'dnd' ? 'later' : 'blanket', kind: 'blanket', at: Date.now() } : { t: 'mail', kind: 'blanket' });
+      if (!sent) { sendFail(); return; }
+    }
     cover(you());
-    if (peer) net.send({ t: peerState === 'dnd' ? 'later' : 'blanket', kind: 'blanket', at: Date.now() });
-    else if (met) net.send({ t: 'mail', kind: 'blanket' });
   };
 
   const showWhere = () => {
@@ -994,13 +1020,44 @@
     $('pairhint').textContent = why;
     $('pairhint').hidden = !why;
   }
-  const copy = async (el, text) => {
-    const was = el.textContent;
-    try { await navigator.clipboard.writeText(text); el.textContent = '好了'; }
-    catch { getSelection().selectAllChildren($('code')); el.textContent = '选中了'; }
-    setTimeout(() => { el.textContent = was; }, 1400);
+  const selectText = (el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
   };
-  $('copycode').onclick = () => copy($('copycode'), $('code').textContent);
+  const copy = async (el, text, target) => {
+    const was = el.textContent;
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; }
+    catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;';
+      document.body.append(ta);
+      ta.select();
+      try { ok = document.execCommand('copy'); } catch {}
+      ta.remove();
+      if (!ok) {
+        if (target) selectText(target);
+        else {
+          const tmp = document.createElement('textarea');
+          tmp.value = text;
+          tmp.setAttribute('readonly', '');
+          tmp.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;';
+          document.body.append(tmp);
+          tmp.select();
+          tmp.addEventListener('blur', () => tmp.remove(), { once: true });
+        }
+        if (MAC) { keyboard(true, true); typeTill = performance.now() + 6000; }
+      }
+    }
+    el.textContent = ok ? '好了' : MAC ? '按 ⌘C 复制' : '选中了';
+    setTimeout(() => { el.textContent = was; }, ok ? 1400 : 3200);
+  };
+  $('copycode').onclick = () => copy($('copycode'), $('code').textContent, $('code'));
   $('copylink').onclick = () => copy($('copylink'), net.link($('nets').value));
   $('renew').onclick = () => showPair(net.renew() ? '换好了，原来的码不能用了' : '你是从对方的链接进来的，要在对方那边换');
   let knocks = '';
@@ -1010,7 +1067,7 @@
   $('leave').onclick = () => { net.leave(); showPair('断开了，现在用的是自己的码'); };
   function joinCode() { const why = net.join($('theircode').value); if (!why) $('theircode').value = ''; showPair(why); }
   $('join').onclick = joinCode;
-  $('theircode').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); joinCode(); } };
+  $('theircode').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); joinCode(); } };
   $('theircode').oninput = (e) => {
     const t = e.target;
     const v = t.value.toUpperCase().replace(/[^0-9A-Z:]/g, '');
@@ -1040,7 +1097,7 @@
     else if (n === 'lag') set.lag = fin(-f.lag.value, 0.03, 0.18, set.lag);
     else if (n === 'sound') { set.sound = Sound.volume = fin(f.sound.value, 0, 1, set.sound); noise(me, 'meow', { every: 0.5 }); }
     else if (n === 'dnd' || n === 'visit' || n === 'screens') set[n] = f[n].checked;
-    else if (n === 'myname') { set.name = f.myname.value.trim().slice(0, 8); net.send({ t: 'name', n: set.name }); }
+    else if (n === 'myname') { if (e.isComposing) return; set.name = f.myname.value.trim().slice(0, 8); net.send({ t: 'name', n: set.name }); }
     else if (n === 'net') { showPair(); return; }
     else if (n === 'theircode') return;
     cats[me].motion.tune.lag = set.lag;
@@ -1109,15 +1166,20 @@
     e.preventDefault();
     const text = $('text').value.trim().slice(0, 60);
     if (!text) return $('text').focus();
+    const later = peer && peerState === 'dnd';
+    const offline = met && !peer;
+    if ((later || offline) && !net.send({ t: later ? 'later' : 'mail', kind: 'paper', text, at: Date.now() })) {
+      sendFail();
+      return $('text').focus();
+    }
     Bubble.burst(...(sheetOfPaper.at.x ? [sheetOfPaper.at.x, sheetOfPaper.at.y] : toPage(HOME.x, H - 250)), 80, 60);
     closeMenu();
     $('text').blur();
-    if (peer && peerState === 'dnd') { net.send({ t: 'later', kind: 'paper', text, at: Date.now() }); say($('mine'), me, `${ta()}忙完就能看到`, 3); return; }
+    if (later) { say($('mine'), me, '纸条已加入发送队列', 3); return; }
     ask({ t: 'drop', kind: 'paper', text });
-    if (met && !peer) {
-      net.send({ t: 'mail', kind: 'paper', text });
+    if (offline) {
       if (world.state.ball) world.state.ball.mail = true;
-      say($('mine'), me, `${ta()}回来就能看到`, 3);
+      say($('mine'), me, '纸条已保存，重连后再发', 3);
     }
   };
 
@@ -1346,22 +1408,32 @@
   }
   addEventListener('keydown', (e) => {
     lastInput = performance.now();
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') { closeMenu(); closeLetter(); }
     else if (e.target.matches('.note textarea') && e.key.length === 1) typing = true;
   });
 
-  const desk = (name, args) => { if (DESK) window.__TAURI__.core.invoke(name, args).catch((e) => console.error(name, e)); };
+  const desk = (name, args) => {
+    if (!DESK) return Promise.resolve();
+    return window.__TAURI__.core.invoke(name, args).catch((e) => console.error(name, e));
+  };
   let typed = false;
   let felt = '';
+  let feltAt = 0;
   let onMine = false;
   let typedAt = 0;
   let typeTill = 0;
   let petting = 0;
   let gone = false;
+  let wake = '';
   const mouse = { x: 0, y: 0, raw: '' };
   const inside = () => mouse.x >= 0 && mouse.y >= 0 && mouse.x < innerWidth && mouse.y < innerHeight;
   const TEXT = 'input[type=text], #theircode, #text';
-  function keyboard(on, take = false) { typeTill = take ? performance.now() + 900 : 0; if (on !== typed || take) { typed = on; desk('focus', { on, take }); } }
+  function keyboard(on, take = false) {
+    typeTill = take ? performance.now() + 900 : 0;
+    if (on !== typed || take) { typed = on; return desk('focus', { on, take }); }
+    return Promise.resolve();
+  }
   function touching(dt) {
     const p = input[me];
     if (set.mode === 'work' || pushes[me]) petting = 0;
@@ -1373,7 +1445,7 @@
     if (!DESK) return;
     const p = input[me];
     const el = inside() && (wish.open || !$('letter').hidden) ? document.elementFromPoint(mouse.x, mouse.y) : null;
-    const solid = !gone && !!(hold || hand || press && press.here || el && el.closest('.float, #letter') || inside() && (under(p) || petting >= 1 && on(you(), p, 8)));
+    const solid = !gone && !!(hold || hand || press && press.here || el && el.closest('.float, #letter') || inside() && (under(p) || petting >= 1 && on(you(), p, 8) || MAC && set.mode !== 'work' && nearMine(p) < 1));
     let own = null;
     if (!gone && set.mode !== 'work' && (back.on || wish.open && wish.who === me)) {
       const b = cats[me].motion.body;
@@ -1383,8 +1455,14 @@
       own = [n(q[0]), n(q[1]), n(50 * s * k), n(70 * s * k)];
     }
     const now = JSON.stringify([solid, own]);
+    const at = performance.now();
     onMine = !solid && !!own && nearMine(p) < 1;
-    if (now !== felt) { felt = now; desk('feel', { solid, own }); if (!solid) document.body.classList.remove('reach'); }
+    if (now !== felt || MAC && solid && at - feltAt >= 800) {
+      felt = now;
+      feltAt = at;
+      desk('feel', { solid, own });
+      if (!solid) document.body.classList.remove('reach');
+    }
     const writing = performance.now() < typeTill || !!(el && el.closest(TEXT)) || document.hasFocus() && !!document.activeElement && document.activeElement.matches(TEXT) && !!wish.open;
     if (writing !== typed) keyboard(writing);
   }
@@ -1400,7 +1478,7 @@
     if (m === 'away') {
       closeMenu();
       closeLetter();
-      say($('mine'), me, '躲起来啦，连按三次右 Alt 叫我', 2);
+      say($('mine'), me, MAC ? '躲起来啦，点菜单栏的小猫图标叫我' : '躲起来啦，连按三次右 Alt 叫我', 2);
       leaving = setTimeout(() => desk('mode', { mode: m }), 1700);
       return;
     }
@@ -1415,9 +1493,10 @@
     if (m === 'next') { setMode({ stay: 'work', work: 'away', away: 'stay' }[set.mode]); return; }
     if (MODES.has(m)) { setMode(m); return; }
     if (/^(menu|pair|set)$/.test(m) && set.mode === 'away') setMode('stay');
+    if (m === 'back' || /^(menu|pair|set)$/.test(m)) lastInput = performance.now();
     if (m === 'menu' || m[0] === 'b') typing = false;
-    if (m === 'menu') { if (wish.open === 'menu' || wish.open === 'set') closeMenu(); else openMenu(); }
-    else if (m === 'pair' || m === 'set') openSettings(m === 'pair' ? 'pair' : undefined);
+    if (m === 'menu') { if (wish.open === 'menu' || wish.open === 'set') closeMenu(); else if (gone) wake = 'menu'; else openMenu(); }
+    else if (m === 'pair' || m === 'set') { if (gone) wake = m; else openSettings(m === 'pair' ? 'pair' : undefined); }
     else if (m === 'hide' || m === 'back') {
       gone = m === 'hide';
       if (gone) {
@@ -1429,6 +1508,12 @@
         if (host) world.drop();
         myState = 'dnd';
         tellState();
+        sense();
+      } else {
+        const action = wake;
+        wake = '';
+        if (action === 'menu') openMenu();
+        else if (action) openSettings(action === 'pair' ? 'pair' : undefined);
         sense();
       }
     } else if (m === 'k') { lastInput = performance.now(); if (!wish.open) { typing = true; typedAt = lastInput; } }
@@ -1458,13 +1543,27 @@
   }
   if (DESK) {
     document.body.classList.add('desk');
-    $('quit').hidden = $('moderow').hidden = $('modehint').hidden = $('screenrow').hidden = false;
+    $('quit').hidden = $('moderow').hidden = $('screenrow').hidden = false;
+    $('modehint').hidden = MAC;
     $('quit').onclick = () => desk('quit');
     const page = new window.__TAURI__.core.Channel();
     page.onmessage = hear;
     desk('desk', { page });
     desk('mode', { mode: set.mode });
-    addEventListener('pointerdown', (e) => { if (e.target.closest(TEXT)) keyboard(true, true); }, true);
+    addEventListener('pointerdown', (e) => {
+      const t = e.target.closest && e.target.closest(TEXT);
+      if (!t) return;
+      const ready = keyboard(true, true);
+      if (MAC) ready.then(() => {
+        if (document.activeElement === t || !document.activeElement || document.activeElement === document.body) t.focus({ preventScroll: true });
+      });
+    }, true);
+    if (MAC) addEventListener('focusin', (e) => {
+      const t = e.target && e.target.closest && e.target.closest(TEXT);
+      if (!t) return;
+      const ready = keyboard(true, true);
+      ready.then(() => { if (document.activeElement === t) t.focus({ preventScroll: true }); });
+    });
   }
 
   let tip = '';

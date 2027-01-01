@@ -984,9 +984,11 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "duo-cats"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iroh",
+ "objc2",
+ "objc2-foundation",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3105,6 +3107,7 @@ checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags",
  "block2",
+ "libc",
  "objc2",
  "objc2-core-foundation",
 ]

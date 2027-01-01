@@ -2,7 +2,7 @@ use std::{
     collections::VecDeque,
     net::{IpAddr, Ipv4Addr},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant, SystemTime},
 };
 
 use iroh::{
@@ -10,13 +10,13 @@ use iroh::{
         presets, BindOpts, Builder, Connection, Controller, ControllerFactory, ControllerMetrics, InvalidSocketAddr, QuicTransportConfig, QuicTransportConfigBuilder,
         RecvStream, RttEstimator, SendStream,
     },
-    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr,
+    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr, Watcher,
 };
 use sha2::{Digest, Sha256};
 use tauri::ipc::Channel;
 use tokio::{
     sync::{Mutex, Notify, Semaphore},
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
     time::{sleep, timeout},
 };
 
@@ -202,6 +202,7 @@ impl Parts {
 
 struct Link {
     conn: Connection,
+    peer_id: String,
     out: Arc<Outbox>,
     quick: Arc<Outbox>,
     turn: u64,
@@ -221,6 +222,12 @@ struct Shared {
 impl Shared {
     fn news(&self, text: String) {
         let _ = self.page.send(format!("n{text}"));
+    }
+
+    // Serialize delivery with link replacement, including the up/down events.
+    async fn emit_current(&self, turn: u64, event: String) -> bool {
+        let link = self.link.lock().await;
+        link.as_ref().is_some_and(|l| l.turn == turn) && self.page.send(event).is_ok()
     }
 }
 
@@ -262,42 +269,70 @@ impl Net {
         let shared = Arc::new(Shared { page, link: Mutex::new(None), freed: Notify::new(), turn: Default::default(), far, me, friend, door: Semaphore::new(4), side: way.as_ref().map(|w| w.side.clone()).unwrap_or_default() });
 
         let mut tasks = vec![];
-        let (ep, sh) = (endpoint.clone(), shared.clone());
-        tasks.push(tokio::spawn(async move {
-            if timeout(Duration::from_secs(20), ep.online()).await.is_ok() {
-                sh.news("{\"online\":true}".into());
-            } else {
-                sh.news("{\"online\":false}".into());
-            }
-        }));
+        tasks.push(tokio::spawn(monitor_online(shared.clone(), endpoint.clone())));
         tasks.push(tokio::spawn(listen(endpoint.clone(), shared.clone())));
         if let Some(to) = to {
             let (ep, sh) = (endpoint.clone(), shared.clone());
             tasks.push(tokio::spawn(async move { call(ep, sh, to.into()).await }));
         }
-        if !relayed {
+        // A manually bound socket needs rebinding when its selected card changes.
+        // With system routing Iroh already tracks network changes on macOS.
+        if cfg!(windows) && !relayed {
             tasks.push(tokio::spawn(watch(shared.clone(), endpoint.clone(), way)));
         }
         Ok(Net { shared, endpoint, tasks })
     }
 
-    pub async fn send(&self, text: String) {
+    pub async fn send(&self, text: String, peer_id: &str) -> Result<(), ()> {
         if text.len() > MAX_FRAME {
-            return;
+            return Err(());
         }
-        if let Some(l) = self.shared.link.lock().await.as_ref() {
-            if kind(&text) > 0 { &l.quick } else { &l.out }.push(text).await;
+        // A delayed IPC request must never enter a new partner's outbox.
+        let link = self.shared.link.lock().await;
+        let l = link.as_ref().ok_or(())?;
+        if l.peer_id != peer_id || l.conn.close_reason().is_some() {
+            return Err(());
         }
+        if kind(&text) > 0 { &l.quick } else { &l.out }.push(text).await;
+        Ok(())
     }
 
     pub async fn stop(self) {
         for t in &self.tasks {
             t.abort();
         }
+        for t in self.tasks {
+            let _ = t.await;
+        }
         if let Some(l) = self.shared.link.lock().await.take() {
             l.conn.close(0u32.into(), b"bye");
         }
         let _ = timeout(Duration::from_millis(600), self.endpoint.close()).await;
+    }
+}
+
+async fn monitor_online(sh: Arc<Shared>, ep: Endpoint) {
+    // Sample Iroh's local status without sending a probe. A relay can disappear
+    // briefly while switching networks even when the peer stays connected.
+    let mut relays = ep.home_relay_status();
+    let mut seen = Instant::now();
+    let mut last = None;
+    loop {
+        let online = relays.get().iter().any(|r| r.is_connected());
+        if online {
+            seen = Instant::now();
+        }
+        if last != Some(online) && (online || seen.elapsed() >= Duration::from_secs(20)) {
+            sh.news(format!("{{\"online\":{online}}}"));
+            last = Some(online);
+        }
+        // macOS monotonic timers can pause during sleep. A long wall-clock gap
+        // hints at a resume. Let Iroh recheck routes without tearing down QUIC.
+        let tick = SystemTime::now();
+        sleep(Duration::from_secs(4)).await;
+        if tick.elapsed().is_ok_and(|gap| gap >= Duration::from_secs(12)) {
+            ep.network_change().await;
+        }
     }
 }
 
@@ -365,12 +400,16 @@ fn road(to: &TransportAddr, side: &[(Ipv4Addr, u8)]) -> &'static str {
 }
 
 async fn listen(ep: Endpoint, sh: Arc<Shared>) {
-    let gate = Arc::new(Semaphore::new(16));
-    while let Some(incoming) = ep.accept().await {
-        let Ok(permit) = gate.clone().try_acquire_owned() else { continue };
+    // Cancelling the listener also cancels pending handshakes and inbound sessions.
+    let mut sessions = JoinSet::new();
+    loop {
+        let incoming = tokio::select! {
+            _ = sessions.join_next(), if !sessions.is_empty() => continue,
+            item = ep.accept() => match item { Some(incoming) => incoming, None => break },
+        };
+        if sessions.len() >= 16 { continue; }
         let sh = sh.clone();
-        tokio::spawn(async move {
-            let _permit = permit;
+        sessions.spawn(async move {
             if let Ok(Ok(conn)) = timeout(Duration::from_secs(15), async { incoming.await }).await {
                 answer(sh, conn).await;
             }
@@ -388,7 +427,8 @@ async fn answer(sh: Arc<Shared>, conn: Connection) {
     }
     drop(waiting);
     let called = sh.far.as_ref().map(|f| f.public());
-    let known = *sh.friend.lock().await;
+    let mut pinned = sh.friend.lock().await;
+    let known = *pinned;
     if called != Some(who) && known.or(called).is_some_and(|f| f != who) {
         sh.news(format!("{{\"stranger\":\"{who}\"}}"));
         return conn.close(STRANGER.into(), b"stranger");
@@ -404,9 +444,10 @@ async fn answer(sh: Arc<Shared>, conn: Connection) {
         }
     }
     if known != Some(who) {
-        *sh.friend.lock().await = Some(who);
+        *pinned = Some(who);
         sh.news(format!("{{\"friend\":\"{who}\"}}"));
     }
+    drop(pinned);
     talk(sh, conn, send, recv, "host").await;
 }
 
@@ -417,6 +458,7 @@ async fn call(ep: Endpoint, sh: Arc<Shared>, to: EndpointAddr) {
             let _ = timeout(Duration::from_secs(3), sh.freed.notified()).await;
             wait = 1;
         }
+        let before = sh.turn.load(std::sync::atomic::Ordering::SeqCst);
         match timeout(Duration::from_secs(15), ep.connect(to.clone(), ALPN)).await {
             Ok(Ok(conn)) => {
                 let word = sh.far.as_ref().and_then(|f| proof(&conn, f)).unwrap_or_default();
@@ -439,8 +481,13 @@ async fn call(ep: Endpoint, sh: Arc<Shared>, to: EndpointAddr) {
             Ok(Err(e)) if format!("{e:?}").contains("known protocol") => sh.news("{\"old\":true}".into()),
             _ => sh.news("{\"missed\":true}".into()),
         }
+        // Successful outgoing calls stay inside talk() until the link drops,
+        // so the incoming-link check above alone cannot reset the backoff.
+        if sh.turn.load(std::sync::atomic::Ordering::SeqCst) != before {
+            wait = 1;
+        }
         sleep(Duration::from_secs(wait)).await;
-        wait = (wait + 1).min(5);
+        wait = (wait * 2).min(5);
     }
 }
 
@@ -474,15 +521,22 @@ async fn talk(sh: Arc<Shared>, conn: Connection, mut send: SendStream, mut recv:
         return;
     }
     let (out, quick) = (Arc::new(Outbox::default()), Arc::new(Outbox::default()));
+    let mut link = sh.link.lock().await;
     let turn = sh.turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-    if let Some(old) = sh.link.lock().await.replace(Link { conn: conn.clone(), out: out.clone(), quick: quick.clone(), turn }) {
+    let peer_id = conn.remote_id().to_string();
+    if let Some(old) = link.replace(Link { conn: conn.clone(), peer_id: peer_id.clone(), out: out.clone(), quick: quick.clone(), turn }) {
         old.conn.close(0u32.into(), b"again");
     }
-    sh.news(format!("{{\"up\":true,\"role\":\"{role}\"}}"));
+    // Local IPC only. Both roles need the authenticated peer for offline mail.
+    sh.news(format!("{{\"up\":true,\"role\":\"{role}\",\"peerId\":\"{peer_id}\"}}"));
+    drop(link);
 
-    let writer = {
+    // Dropping a JoinHandle detaches its task. Keep all workers scoped to this
+    // session, including the datagram sender which may be waiting indefinitely.
+    let mut workers = JoinSet::new();
+    {
         let out = out.clone();
-        tokio::spawn(async move {
+        workers.spawn(async move {
             loop {
                 let sent = match out.next().await {
                     Some(text) => write(&mut send, &text).await,
@@ -495,11 +549,11 @@ async fn talk(sh: Arc<Shared>, conn: Connection, mut send: SendStream, mut recv:
                     break;
                 }
             }
-        })
-    };
-    let quickly = {
+        });
+    }
+    {
         let conn = conn.clone();
-        tokio::spawn(async move {
+        workers.spawn(async move {
             let mut n = 0u8;
             loop {
                 let Some(text) = quick.next().await else {
@@ -514,48 +568,48 @@ async fn talk(sh: Arc<Shared>, conn: Connection, mut send: SendStream, mut recv:
                     sleep(Duration::from_millis(25)).await;
                 }
             }
-        })
-    };
-    let packets = {
+        });
+    }
+    {
         let (sh, conn) = (sh.clone(), conn.clone());
-        tokio::spawn(async move {
+        workers.spawn(async move {
             let mut parts = Parts::default();
             while let Ok(b) = conn.read_datagram().await {
                 if let Some(text) = parts.add(&b) {
-                    let _ = sh.page.send(format!("m{text}"));
+                    if !sh.emit_current(turn, format!("m{text}")).await { break; }
                 }
             }
-        })
-    };
-    let news = {
+        });
+    }
+    {
         let (sh, conn) = (sh.clone(), conn.clone());
-        tokio::spawn(async move {
+        workers.spawn(async move {
             let (mut roads, mut last) = (conn.paths_stream(), None);
             loop {
-                if let Some(p) = conn.paths().iter().find(|p| p.is_selected()) {
+                let report = conn.paths().iter().find(|p| p.is_selected()).map(|p| {
                     last = Some(p.id());
-                    sh.news(format!("{{\"by\":\"{}\",\"ms\":{}}}", road(p.remote_addr(), &sh.side), p.rtt().as_millis()));
+                    format!("n{{\"by\":\"{}\",\"ms\":{}}}", road(p.remote_addr(), &sh.side), p.rtt().as_millis())
+                });
+                if let Some(report) = report {
+                    if !sh.emit_current(turn, report).await { break; }
                 }
                 tokio::select! {
                     another = roads.wait_any(|p| p.is_selected() && Some(p.id()) != last) => if another.is_none() { break },
                     _ = sleep(BEAT) => {}
                 }
             }
-        })
-    };
+        });
+    }
     while let Ok(Ok(text)) = timeout(SILENCE, read(&mut recv, MAX_FRAME)).await {
-        if text != "h" && sh.page.send(format!("m{text}")).is_err() {
+        if text != "h" && !sh.emit_current(turn, format!("m{text}")).await {
             break;
         }
     }
-    for t in [writer, quickly, packets, news] {
-        t.abort();
-    }
+    workers.shutdown().await;
     conn.close(0u32.into(), b"end");
     let mut link = sh.link.lock().await;
     if link.as_ref().is_some_and(|l| l.turn == turn) {
         *link = None;
-        drop(link);
         sh.news("{\"up\":false}".into());
         sh.freed.notify_waiters();
     }
@@ -609,21 +663,53 @@ mod tests {
     const HOME: &str = "ABCDEFGHJKLM";
     const LOVE: &str = "MNPQRSTUVWXY";
 
+    async fn paired(rx: &mut UnboundedReceiver<String>, role: &str, peer: EndpointId) {
+        let up = wait(rx, "\"up\":true").await;
+        let event: serde_json::Value = serde_json::from_str(up.strip_prefix('n').unwrap()).unwrap();
+        assert_eq!(event["role"], role);
+        assert_eq!(event["peerId"], peer.to_string());
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn the_right_one_gets_in_and_everything_arrives() {
         let (a, ash, mut at_a) = program(HOME, None, None).await;
         let (b, bsh, mut at_b) = program(LOVE, Some(HOME), None).await;
         tokio::spawn(call(b.clone(), bsh.clone(), place(&a)));
         assert!(wait(&mut at_a, "friend").await.contains(&b.id().to_string()));
-        wait(&mut at_a, "\"up\":true").await;
-        wait(&mut at_b, "\"up\":true").await;
+        paired(&mut at_a, "host", b.id()).await;
+        paired(&mut at_b, "guest", a.id()).await;
         let (na, nb) = (Net { shared: ash, endpoint: a, tasks: vec![] }, Net { shared: bsh, endpoint: b, tasks: vec![] });
-        for (n, rx) in [(&na, &mut at_b), (&nb, &mut at_a)] {
+        for (n, rx, peer) in [(&na, &mut at_b, nb.endpoint.id()), (&nb, &mut at_a, na.endpoint.id())] {
+            assert!(n.send("wrong peer".into(), &n.endpoint.id().to_string()).await.is_err());
             for text in ["{\"t\":\"p\",\"x\":1}".to_string(), "{\"t\":\"name\",\"n\":\"猫\"}".into(), format!("{{\"t\":\"w\",\"long\":\"{}\"}}", "x".repeat(5000))] {
-                n.send(text.clone()).await;
+                n.send(text.clone(), &peer.to_string()).await.unwrap();
                 assert_eq!(wait(rx, &text[..12]).await, format!("m{text}"));
             }
         }
+        let peer = nb.endpoint.id().to_string();
+        nb.stop().await;
+        wait(&mut at_a, "\"up\":false").await;
+        assert!(na.send("offline".into(), &peer).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn interrupted_session_reconnects_and_delivers_to_the_same_peer() {
+        let (a, ash, mut at_a) = program(HOME, None, None).await;
+        let (b, bsh, mut at_b) = program(LOVE, Some(HOME), None).await;
+        let dial = tokio::spawn(call(b.clone(), bsh.clone(), place(&a)));
+        paired(&mut at_a, "host", b.id()).await;
+        paired(&mut at_b, "guest", a.id()).await;
+        let old_turn = ash.link.lock().await.as_ref().unwrap().turn;
+        ash.link.lock().await.as_ref().unwrap().conn.close(0u32.into(), b"interrupted");
+        wait(&mut at_a, "\"up\":false").await;
+        wait(&mut at_b, "\"up\":false").await;
+        paired(&mut at_a, "host", b.id()).await;
+        paired(&mut at_b, "guest", a.id()).await;
+        assert!(!ash.emit_current(old_turn, "m{}".into()).await);
+        let nb = Net { shared: bsh, endpoint: b, tasks: vec![dial] };
+        let note = r#"{"t":"later","kind":"paper","text":"回来了"}"#;
+        nb.send(note.into(), &a.id().to_string()).await.unwrap();
+        assert_eq!(wait(&mut at_a, "回来了").await, format!("m{note}"));
         nb.stop().await;
         wait(&mut at_a, "\"up\":false").await;
     }

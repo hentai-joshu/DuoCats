@@ -6,7 +6,7 @@
   const PAIR = 'duo-cats.pair';
   const store = {
     get(k) { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
-    set(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch {} },
+    set(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); return true; } catch { return false; } },
   };
   const safeParse = (raw, fallback) => {
     try {
@@ -55,7 +55,8 @@
     const CODE = 'duo-cats.code';
     const FAR = 'duo-cats.far';
     const MET = 'duo-cats.met';
-    const MAIL = 'duo-cats.mail';
+    const MAIL = 'duo-cats.outbox';
+    const CONTACT = 'duo-cats.contact';
     const FRIEND = 'duo-cats.friend';
     const clean = (t) => String(t).toUpperCase().replace(/[^0-9A-Z]/g, '');
     const show = (c) => c.replace(/(.{4})(?=.)/g, '$1 ');
@@ -74,48 +75,133 @@
     let line = null;
     let online = null;
     let trouble = '';
-    if (!valid(code)) store.set(CODE, code = fresh());
+    const peerId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 128 ? id : '';
+    const isMail = (q) => q && ['paper', 'cloth', 'blanket'].includes(q.kind);
+    const validId = (id) => typeof id === 'string' && /^[a-z0-9]{24}$/.test(id);
+    // Never infer an addressee from the current pairing code for v0.1.0 drafts.
+    const old = store.get('duo-cats.mail');
+    if (old && !store.get('duo-cats.unassigned') && store.set('duo-cats.unassigned', old)) store.set('duo-cats.mail', '');
+    let contact = peerId(store.get(CONTACT));
+    const saved = safeParse(store.get(MAIL), []);
+    let pending = Array.isArray(saved) ? saved.filter(q => contact && isMail(q) && q.to === contact && validId(q.id) &&
+      typeof q.text === 'string' && q.text.length <= 80 && Number.isFinite(q.at)).slice(0, 8) : [];
+    let session = 0, retry = null, restart = null, active = '', capable = null, sending = '', unconfirmed = 0;
+    const seen = new Set();
+    function resetContact() {
+      contact = ''; pending = []; seen.clear(); unconfirmed = 0;
+      for (const k of [CONTACT, MAIL, FRIEND, MET]) store.set(k, '');
+    }
+    if (!valid(code)) { resetContact(); store.set(CODE, code = fresh()); }
     if (!valid(far)) far = '';
-    const alone = () => on({ t: 'hello', slot: 0, host: 0, peer: false, met: !!far || !!store.get(MET), mail: [] });
-    function open() {
+    const alone = (resetPeer = false) => on({ t: 'hello', slot: 0, host: 0, peer: false, met: !!contact || !!store.get(MET), resetPeer, mail: [] });
+    function disconnected() {
+      ++session;
+      clearTimeout(retry); clearTimeout(restart);
+      sending = ''; active = ''; capable = null; up = false; line = null;
+    }
+    // The native sender checks this authenticated peer again under its link lock.
+    const say = (m) => invoke('say', { peerId: active, text: JSON.stringify(m) });
+    function save(rows) {
+      return store.set(MAIL, rows.length ? JSON.stringify(rows) : '');
+    }
+    function finish(id) {
+      if (!up || !id || id !== sending || pending[0]?.id !== id || pending[0].to !== active) return;
+      clearTimeout(retry); sending = ''; pending.shift(); save(pending);
+      on({ t: 'info' });
+      flush();
+    }
+    function flush() {
+      const q = pending[0];
+      if (!q || !up || sending || active !== q.to || capable === null) return;
+      const link = session;
+      sending = q.id;
+      const later = { t: 'later', kind: q.kind, text: q.text, at: q.at };
+      if (capable) later.id = q.id;
+      const retryLater = () => {
+        if (link !== session || sending !== q.id) return;
+        retry = setTimeout(() => {
+          if (link === session && sending === q.id) { sending = ''; flush(); }
+        }, 5000);
+      };
+      say(later).then(() => {
+        if (link !== session || sending !== q.id) return;
+        if (capable) retryLater();
+        else { ++unconfirmed; finish(q.id); } // Old peers cannot ack or deduplicate retries.
+      }, retryLater);
+    }
+    function enqueue(m) {
+      if (!contact || !isMail(m) || pending.length >= 8) return false;
+      const text = m.kind === 'paper' ? String(m.text || '').slice(0, 80) : '';
+      const rows = [...pending, { to: contact, id: rand(24), kind: m.kind, text, at: Date.now() }];
+      if (store.get(CONTACT) !== contact || !save(rows)) return false;
+      pending = rows; on({ t: 'info' }); flush(); return true;
+    }
+    function receive(m) {
+      if (!up) return;
+      if (m.t === 'view' && capable === null) {
+        // Both original clients send a reliable view at the start of every session.
+        capable = m.mailAck === 1;
+        flush();
+      }
+      if (m.t === 'mailAck') {
+        if (capable && validId(m.id)) finish(m.id);
+        return;
+      }
+      if (m.t === 'later') {
+        if (!isMail(m)) return;
+        if (m.id === undefined) { on(m); return; } // v0.1.0 has no receipt IDs.
+        if (!validId(m.id)) return;
+        if (!seen.has(m.id)) {
+          if (on(m) !== true) return; // Full or invalid inbox. Wait for retry.
+          seen.add(m.id);
+          if (seen.size > 64) seen.delete(seen.values().next().value);
+        }
+        say({ t: 'mailAck', id: m.id }).catch(() => {});
+        return;
+      }
+      // Connection lifecycle and approvals are local native events only.
+      if (['hello', 'join', 'leave', 'lost', 'stranger', 'full', 'nocode', 'slow', 'file', 'info', 'moved'].includes(m.t)) return;
+      on(m);
+    }
+    function open(resetPeer = false) {
       const mine = ++turn;
       const page = new Channel();
-      up = false; line = null; online = null; slot = 0; trouble = '';
+      disconnected(); online = null; slot = 0; trouble = '';
       page.onmessage = (raw) => {
         if (mine !== turn || typeof raw !== 'string' || raw.length < 2) return;
         const m = safeParse(raw.slice(1), null);
         if (!m || Array.isArray(m)) return;
-        if (raw[0] === 'm') { on(m); return; }
+        if (raw[0] === 'm') { receive(m); return; }
+        if (raw[0] !== 'n') return;
         if (m.up) {
+          const who = peerId(m.peerId);
+          if (!who) return;
+          disconnected();
+          if (contact && contact !== who) { resetContact(); slot = 0; alone(true); }
+          contact = active = who;
+          store.set(CONTACT, who); store.set(FRIEND, who);
           up = true; trouble = ''; store.set(MET, '1');
           if (m.role === 'guest') { slot = 1; on({ t: 'hello', slot: 1, host: 0, peer: true, met: true, mail: [] }); }
           else { if (slot) { slot = 0; alone(); } on({ t: 'join', host: 0 }); }
-          const queued = safeParse(store.get(MAIL) || '[]', []);
-          if (Array.isArray(queued)) {
-            for (const q of queued) {
-              if (q && (q.kind === 'paper' || q.kind === 'cloth' || q.kind === 'blanket')) net.send({ t: 'later', kind: q.kind, text: q.kind === 'paper' ? String(q.text || '').slice(0, 80) : '', at: Number(q.at) || Date.now() });
-            }
-          }
-          store.set(MAIL, '');
-        } else if (m.up === false) { up = false; line = null; on({ t: 'leave' }); }
-        else if (m.ms !== undefined) line = { by: ROADS[m.by] ? m.by : 'relay', ms: Math.max(0, Math.min(9999, Number(m.ms) || 0)) };
+        } else if (m.up === false) { disconnected(); on({ t: 'leave' }); }
+        else if (m.ms !== undefined && up) line = { by: ROADS[m.by] ? m.by : 'relay', ms: Math.max(0, Math.min(9999, Number(m.ms) || 0)) };
         else if (m.online !== undefined) online = !!m.online;
-        else if (m.friend) { store.set(FRIEND, String(m.friend).slice(0, 128)); return; }
+        else if (m.friend) return; // Commit only on authenticated up, for both roles.
         else if (m.stranger) { on({ t: 'stranger', id: String(m.stranger).slice(0, 128) }); return; }
         else if (m.moved) { on({ t: 'leave' }); open(); return; }
         else if (m.old) trouble = '对方的版本和这边不一样，两边都要换成同一版';
         else if (m.asked) trouble = '对方那边在问是不是你，等对方点“让进来”';
         else if (m.missed) { if (trouble) trouble = ''; }
-        else if (m.full) { net.leave(); on({ t: 'full', far: true }); return; }
+        else if (m.full && !up) { on({ t: 'full', far: true }); return; }
         on({ t: 'info' });
       };
-      invoke('go', { code, far: far || null, friend: store.get(FRIEND) || null, page }).catch((e) => {
+      invoke('go', { code, far: far || null, friend: store.get(FRIEND) || null, page }).catch(() => {
+        if (mine !== turn || up) return;
         online = false;
         on({ t: 'info' });
-        console.error(e);
-        setTimeout(() => { if (mine === turn) open(); }, 5000);
+        restart = setTimeout(() => { if (mine === turn && !up) open(); }, 5000);
       });
-      alone();
+      alone(resetPeer);
     }
     const net = {
       app: true,
@@ -123,9 +209,18 @@
       group: 4,
       nets: [],
       get far() { return far ? show(far) : ''; },
-      get line() { return up && line ? `${ROADS[line.by]}，来回 ${line.ms} 毫秒` : trouble || (online === false ? '上不了网，检查一下网络' : ''); },
+      get pending() { return pending.length; },
+      get line() {
+        const path = up ? (line ? `${ROADS[line.by]}，来回 ${line.ms} 毫秒` : '') : trouble || (online === false ? '暂时连不上配对服务，正在重试' : '');
+        return [path, pending.length && `待发送或待确认 ${pending.length} 条`, unconfirmed && `旧版不支持回执，${unconfirmed} 条未确认`].filter(Boolean).join(' · ');
+      },
       get hint() { return up && line && line.by === 'relay' ? '。想快些：一边换个网络，或两边都装 Tailscale' : ''; },
-      welcome(id) { store.set(FRIEND, String(id).slice(0, 128)); open(); },
+      welcome(id) {
+        if (!peerId(id)) return;
+        const changed = id !== contact;
+        if (changed) { resetContact(); far = ''; store.set(FAR, ''); }
+        store.set(FRIEND, id); open(changed);
+      },
       code: () => show(code),
       link: () => '',
       join(text) {
@@ -133,22 +228,21 @@
         if (t.length !== 12) return '码不对，是十二位字母和数字';
         if (!valid(t)) return '有一位抄错了，再对一遍';
         if (t === code) return '这是你自己的码，要填对方的';
-        far = t; store.set(FAR, far); open();
+        const changed = far !== t;
+        if (changed) resetContact();
+        far = t; store.set(FAR, far); open(changed);
         return '';
       },
-      leave() { far = ''; for (const k of [FAR, MET, FRIEND]) store.set(k, ''); open(); },
-      renew() { store.set(CODE, code = fresh()); far = ''; for (const k of [FAR, MET, FRIEND]) store.set(k, ''); open(); return true; },
+      leave() { resetContact(); far = ''; store.set(FAR, ''); open(true); },
+      renew() { store.set(CODE, code = fresh()); net.leave(); return true; },
       send(m) {
-        if (up) invoke('say', { text: JSON.stringify(m) });
-        else if (m && m.t === 'mail' && (m.kind === 'paper' || m.kind === 'cloth' || m.kind === 'blanket')) {
-          const prev = safeParse(store.get(MAIL) || '[]', []);
-          const next = Array.isArray(prev) ? prev : [];
-          next.push({ kind: m.kind, text: m.kind === 'paper' ? String(m.text || '').slice(0, 80) : '', at: Date.now() });
-          store.set(MAIL, JSON.stringify(next.slice(-8)));
-        }
+        if (m?.t === 'mail' || m?.t === 'later') return enqueue(m);
+        if (!up) return false;
+        say(m.t === 'view' ? { ...m, mailAck: 1 } : m).catch(() => {});
+        return true;
       },
     };
-    setTimeout(open, 0);
+    setTimeout(() => { if (!turn) open(); }, 0);
     return net;
   }
 

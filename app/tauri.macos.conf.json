@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "version": "0.2.0",
+  "identifier": "io.github.duocats.personal",
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.png", "icons/icon.icns"]
+  }
+}
