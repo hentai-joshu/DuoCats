@@ -21,19 +21,27 @@
 
   function drawFx(g, f, side, clock, head) {
     if (f.sleep > 0.6) {
+      // WebKit caches font instances by size. Animate the transform, not the font descriptor.
+      g.save();
+      g.font = '800 18px system-ui, sans-serif';
       g.textAlign = 'center';
       g.lineJoin = 'round';
+      g.strokeStyle = PAPER;
+      g.fillStyle = INK;
       for (let i = 0; i < 3; i++) {
         const t = (clock * 0.38 + i / 3) % 1;
+        g.save();
         g.globalAlpha = Math.max(0, bump(t, 0.2, 0.4)) * (f.sleep - 0.6) / 0.4;
-        g.font = `800 ${9 + t * 9}px system-ui, sans-serif`;
         const x = -side * (14 + t * 20 + Math.sin(t * 7) * 3), y = -56 - t * 40;
-        g.lineWidth = 3.5;
-        g.strokeStyle = PAPER;
-        g.strokeText('z', x, y);
-        g.fillStyle = INK;
-        g.fillText('z', x, y);
+        const scale = (1 + t) / 2;
+        g.translate(x, y);
+        g.scale(scale, scale);
+        g.lineWidth = 3.5 / scale;
+        g.strokeText('z', 0, 0);
+        g.fillText('z', 0, 0);
+        g.restore();
       }
+      g.restore();
     }
     if (f.hearts > 0.01) {
       for (let i = 0; i < 4; i++) {
