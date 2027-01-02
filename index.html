@@ -59,6 +59,8 @@
     <div id="whose" role="group" aria-label="选择猫咪形象"><button type="button" data-whose="me">我的猫</button><button type="button" data-whose="mate">陪练猫</button></div>
     <div id="looks" role="group" aria-label="选择宠物"></div>
     <p id="lookhint"></p>
+    <label>性能模式<select id="perf-mode" name="performanceMode"><option value="eco">节能 · 最高 30 帧</option><option value="balanced">均衡 · 最高 60 帧</option><option value="quality">高画质 · 跟随屏幕</option></select></label>
+    <details class="local-info" id="perf-details"><summary>查看实时帧率</summary><pre id="perf-stats">正在采样…</pre>每秒更新一次。两只宠物分别降帧，静止时可复用画面。此设置仅在本机生效。</details>
     <label>我的名字<input type="text" name="myname" maxlength="8" placeholder="对方会看到"></label>
     <fieldset class="where" id="moderow" hidden><legend>现在</legend><label><input type="radio" name="mode" value="stay"><span>常驻</span></label><label><input type="radio" name="mode" value="work"><span>工作</span></label><label><input type="radio" name="mode" value="away"><span>隐藏</span></label></fieldset>
     <p id="modehint" hidden>连按三次右 Alt 切换模式</p>
@@ -103,7 +105,7 @@
     <label>先别打扰我<input type="checkbox" name="dnd"></label>
     <label>陪练会偶尔靠近<input type="checkbox" name="visit"></label>
     <div class="row links"><button type="button" id="quit" hidden>退出双猫</button></div>
-    <details class="local-info" id="licenses"><summary>双猫个人版 0.4.2 · 许可与署名</summary><pre id="license-text">Required Notice: Copyright (c) 2026-2027 AT SCIENCE LAB / Atong18 (DuoCats) — Noncommercial Use Only (https://github.com/Atong18/DuoCats).
+    <details class="local-info" id="licenses"><summary>双猫个人版 0.4.3 · 许可与署名</summary><pre id="license-text">Required Notice: Copyright (c) 2026-2027 AT SCIENCE LAB / Atong18 (DuoCats) — Noncommercial Use Only (https://github.com/Atong18/DuoCats).
 https://polyformproject.org/licenses/noncommercial/1.0.0</pre></details>
   </section>
 </form>
@@ -141,6 +143,7 @@ https://polyformproject.org/licenses/noncommercial/1.0.0</pre></details>
 <script src="src/pointer.js"></script>
 <script src="src/cursor.js"></script>
 <script src="src/paint-editor.js"></script>
+<script src="src/performance.js"></script>
 <script src="src/main.js"></script>
 </body>
 </html>

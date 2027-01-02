@@ -2154,6 +2154,7 @@
     // shape: result of CatPose.solve. ppu: device pixels per unit. fx, fy: sub-pixel shift.
     // samples: 2 draws at double size and averages, 1 is for slow graphics chips.
     // Returns true when WebGL drew it, false when the 2D fallback did; never throws for a GL fault.
+    let lastSamples = 1;
     function render(shape, ppu, fx = 0, fy = 0, samples = 2, ground = 1) {
       C = coatOf(coatRef);
       const w = Math.ceil((VIEW.left + VIEW.right) * ppu), h = Math.ceil((VIEW.up + VIEW.down) * ppu);
@@ -2164,6 +2165,7 @@
       let usedGl = false;
       if (drawReady()) {
         try {
+          lastSamples = studio.soft || studio.ssCap < 2 ? 1 : Math.max(1, Math.min(2, samples | 0 || 1));
           usedGl = shoot(ps, C, shape, ppu, fx || 0, fy || 0, samples, ground, w, h);
         } catch (e) {
           if (studio.gl && studio.gl.isContextLost()) {
@@ -2208,6 +2210,7 @@
       canvas,
       get gl() { return studio.gl ? facade : null; },
       get soft() { return !studio.up ? true : studio.soft; },
+      get lastSamples() { return lastSamples; },
       get plain() { return plainNow(); },
       get settled() { return settledNow(); },
       get state() { return stateNow(); },

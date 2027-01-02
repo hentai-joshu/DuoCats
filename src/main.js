@@ -6,6 +6,7 @@
   const P = window.CatPose;
   const T = window.Things;
   const L = window.CatLooks;
+  const Perf = window.CatPerformance;
   const Sound = window.Sound;
   const { hypot, min, max, exp, atan2, floor, random, abs } = Math;
   const clamp = P.clamp;
@@ -30,6 +31,8 @@
   let peerAble = 1;
 
   const set = { small: 0.4, other: 0.5, where: 'follow', spotX: HOME.x, spotY: HOME.y, lag: 0.07, mode: 'stay', move: 'follow', feedback: true, volumeMeow: false, cursor: 'system', cursorSize: 1, cursorStroke: 'auto', cursorColor: '#cf2b37', dnd: false, visit: true, name: '', look: '', mate: '', sound: 0.6, theirs: '', screens: true };
+  const perfMode = value => ['eco', 'quality'].includes(value) ? value : 'balanced';
+  set.performanceMode = 'balanced';
   set.avoidTyping = true;
   try {
     const q = JSON.parse(localStorage.getItem(KEY) || '{}');
@@ -41,6 +44,7 @@
       }
     }
   } catch {}
+  set.performanceMode = perfMode(set.performanceMode);
   set.small = fin(set.small, 0.25, 1, 0.4);
   set.other = fin(set.other, 0.25, 1, 0.5);
   set.lag = fin(set.lag, 0.03, 0.18, 0.07);
@@ -1287,7 +1291,7 @@
     const route = { direct: '直连', near: '局域网直连', tail: 'Tailscale', side: '虚拟局域网', relay: '中继' }[s.road];
     const phase = s.up ? '已连接' : s.online === false ? '服务不可达，正在重试' : s.dialing ? '正在连接' : '等待对方';
     const timing = s.up && route && Number.isFinite(s.ms) ? ` · ${s.ms} ms` : '';
-    return [`双猫 0.4.2 · ${MAC ? 'macOS' : 'Windows'}`, phase, `路径  ${s.up ? route || '检测中' : '—'}${timing}`, `纸条  ${net.pending || 0} 条待发送或确认`].join('\n');
+    return [`双猫 0.4.3 · ${MAC ? 'macOS' : 'Windows'}`, phase, `路径  ${s.up ? route || '检测中' : '—'}${timing}`, `纸条  ${net.pending || 0} 条待发送或确认`].join('\n');
   }
   function showPair(news) {
     if (news !== undefined) { told = news; toldTill = performance.now() + 6000; }
@@ -1381,6 +1385,7 @@
     for (const q of f.mode) q.checked = q.value === set.mode;
     for (const q of f.move) q.checked = q.value === set.move;
     for (const q of f.where) q.checked = q.value === set.where;
+    f.performanceMode.value = set.performanceMode;
     f.feedback.checked = set.feedback;
     f.avoidTyping.checked = set.avoidTyping;
     f.volumeMeow.checked = set.volumeMeow;
@@ -1428,6 +1433,7 @@
     else if (n === 'where') { live(e.target.value); return; }
     else if (n === 'mode') { setMode(e.target.value); return; }
     else if (n === 'move') setMove(e.target.value);
+    else if (n === 'performanceMode') set.performanceMode = perfMode(e.target.value);
     else if (n === 'feedback') {
       set.feedback = f.feedback.checked;
       if (!set.feedback) {
@@ -1494,6 +1500,23 @@
     const catN = L.LIST.filter((q) => !L.dog(q.id)).length;
     const dogN = L.LIST.length - catN;
     $('lookhint').textContent = whose === 'mate' ? '离线伙伴的外观仅保存在本机' : peer ? `${ta()}在自己那边的「外观」页修改形象` : `${catN} 种猫 + ${dogN} 种犬可选，更多颜色与体型请到「外观」页`;
+  }
+  let perfAt = -Infinity;
+  const perfLabels = { active: '活动', idle: '静止', sleep: '睡眠', remote: '远端活动', hidden: '隐藏' };
+  function refreshPerf() {
+    if (!$('perf-details').open) return;
+    const now = performance.now();
+    if (now >= perfAt && now - perfAt < 1000) return;
+    perfAt = now;
+    const {logicFps, pets} = window.CatPerformance.stats();
+    const rows = [`逻辑更新  ${Math.round(logicFps)} Hz`];
+    for (const i of [me, you()]) {
+      const p = pets[i];
+      if (!p) continue;
+      rows.push(`${i === me ? '自己' : '伙伴'} · ${perfLabels[p.state] || '活动'}  ${Math.round(p.fps)} FPS`);
+      if (p.width && p.height) rows.push(`  ${p.width} × ${p.height} px · ${p.oversample || 1}× 采样`);
+    }
+    $('perf-stats').textContent = rows.join('\n');
   }
   function drawFace() {
     const q = faces.find((z) => !z.done);
@@ -1809,7 +1832,12 @@
     queueLookThumbs();
   }
   let previewDirty = true;
+  let previewAt = -Infinity;
   function drawLookPreview() {
+    const now = performance.now();
+    const fps = set.performanceMode === 'eco' ? 8 : set.performanceMode === 'quality' ? 30 : 15;
+    if (!previewDirty && now >= previewAt && now - previewAt < 1000 / fps - 0.5) return;
+    previewAt = now;
     if (!previewGl) {
       previewGl = document.createElement('canvas');
       previewR = window.CatRender.create(previewGl, 'custom-preview');
@@ -1824,7 +1852,7 @@
     const pose = { ...P.SIT, headYaw: 0.22 + Math.sin(clock * 0.8) * 0.12, headRoll: -0.05 + Math.sin(clock * 0.6) * 0.03 };
     const shape = P.solve(pose, -0.5, L.build('custom-preview'));
     const k = 1.0;
-    previewR.render(shape, k, 0, 0, 2, 0.4);
+    previewR.render(shape, k, 0, 0, set.performanceMode === 'eco' ? 1 : 2, 0.4);
     if (!previewCtx) return;
     previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
     previewCtx.drawImage(previewGl, previewCanvas.width / 2 - VIEW.left * k, previewCanvas.height - 30 - VIEW.up * k);
@@ -2932,7 +2960,21 @@
     return w * h * 4 <= most ? [2, 1] : [1, Math.min(1, Math.sqrt(most / (w * h)))];
   }
   let level = cats[0].draw.soft ? 3 : 0;
-  function drawCat(c, dt) {
+  const fxOn = [false, false];
+  function petPerfState(c, i, s) {
+    if (gone || ((!DESK || set.mode === 'work') && c === cats[me] && typing && !hold)) return 'hidden';
+    const m = c.motion;
+    const moving = m.speed > 4 || abs(s.air || 0) > 0.4 || abs(c.size - c.goal) > 0.002 || abs(c.sizeV) > 0.01;
+    const interacting = m.pressed || c.holds || dangle && dangle.slot === i || hand && c === cats[you()] || petting > 0 && c === cats[you()];
+    // Holding a pet down can put it to sleep. A wake or actual drag takes priority.
+    if ((s.sleep > 0.5 || m.asleep) && m.act !== 'wake' && !moving && !(dangle && dangle.slot === i)) return 'sleep';
+    if (m.act || moving || interacting) return peer && i !== me ? 'remote' : 'active';
+    return 'idle';
+  }
+  function fxShown(f) {
+    return f.sleep > 0.6 || f.hearts > 0.01 || f.purr > 0.01 || f.hiss > 0.01 || f.howl > 0.01 || f.stars > 0.01 || f.meow > 0.01 || f.anger > 0.01 || f.drop > 0.01 || f.huh > 0.01;
+  }
+  function drawCat(c, dt, nowMs) {
     c.sizeV += (320 * (c.goal - c.size) - 26 * c.sizeV) * dt;
     c.size = max(0.2, c.size + c.sizeV * dt);
     const S = c.motion.tune.scale = SCALE * c.size;
@@ -2943,8 +2985,17 @@
     const hidden = (!DESK || set.mode === 'work') && c === cats[me] && typing && !hold;
     c.box.style.opacity = hidden ? 0 : 1;
     const fat = c.look.heavy === 1;
-    const shape = P.solve(s.pose, s.yaw, c.look.build);
     listen(c, i, dt);
+    const state = petPerfState(c, i, s);
+    const pm = Perf.MODES[set.performanceMode] || Perf.MODES.balanced;
+    const full = devicePixelRatio || 1;
+    const [wantSamples, share] = finely((VIEW.left + VIEW.right) * S * k * full, (VIEW.up + VIEW.down) * S * k * full);
+    const samples = pm.samples == null ? wantSamples : min(wantSamples, pm.samples);
+    const d = full * share * pm.resolution;
+    Perf.noteSurface(i, Math.ceil((VIEW.left + VIEW.right) * S * k * d), Math.ceil((VIEW.up + VIEW.down) * S * k * d),
+      samples, c.look, c.appearanceBase, c.draw.state, c.draw.soft, c.draw.plain);
+    const due = Perf.petDue(i, state, dt, nowMs);
+    const shape = P.solve(s.pose, s.yaw, c.look.build);
     c.round = [];
     for (const q of [0, 22]) for (let u = 0; u <= 1; u += 0.25) {
       const o = q * 4;
@@ -2953,31 +3004,38 @@
     }
     c.rear = -s.side * (fat ? 42 : 44) * S / SCALE;
     c.air = s.air;
-    if (s.air > 1) T.shade(under2d, s.x, s.y, s.air, c.size);
     c.mouth = [s.x + shape.mouthAt[0] * S, s.y - s.air - shape.mouthAt[1] * S];
     c.head = [shape.head[0] * S, -shape.head[1] * S];
-    const full = devicePixelRatio || 1;
-    const [samples, share] = finely((VIEW.left + VIEW.right) * S * k * full, (VIEW.up + VIEW.down) * S * k * full);
-    const d = full * share;
+    if (!due) return;
+    if (s.air > 1) T.shade(under2d, s.x, s.y, s.air, c.size);
     const [ax, ay] = toPage(s.x, s.y - s.air);
     const px = (ax - VIEW.left * S * k) * d;
     const py = (ay - VIEW.up * S * k) * d;
     const ix = floor(px);
     const iy = floor(py);
-    c.draw.render(shape, S * k * d, px - ix, py - iy, samples, s.air > 1 ? 0 : 1);
+    const usedGl = c.draw.render(shape, S * k * d, px - ix, py - iy, samples, s.air > 1 ? 0 : 1);
+    Perf.recordDraw(i, nowMs, c.draw.canvas.width, c.draw.canvas.height, usedGl ? c.draw.lastSamples : 1);
     const fxc = c.fx.canvas;
-    if (fxc.width !== c.body.width || fxc.height !== c.body.height) {
-      fxc.width = c.body.width;
-      fxc.height = c.body.height;
-      for (const q of [c.body, fxc]) { q.style.width = c.body.width / d + 'px'; q.style.height = c.body.height / d + 'px'; }
-    }
     c.box.style.transform = `translate(${ix / d}px, ${iy / d}px)`;
     c.box.style.zIndex = floor(s.y) + (s.air > 20 ? 900 : 0);
-    const g = c.fx;
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.clearRect(0, 0, fxc.width, fxc.height);
-    g.setTransform(S * k * d, 0, 0, S * k * d, VIEW.left * S * k * d, VIEW.up * S * k * d);
-    window.CatFx.drawFx(g, s.fx, s.side, clock, shape.head);
+    // CSS footprint follows the current pixel density even without visible effects.
+    if (fxc.width !== c.body.width || fxc.height !== c.body.height || c.drawDensity !== d) {
+      c.drawDensity = d;
+      if (fxc.width !== c.body.width) fxc.width = c.body.width;
+      if (fxc.height !== c.body.height) fxc.height = c.body.height;
+      for (const q of [c.body, fxc]) { q.style.width = c.body.width / d + 'px'; q.style.height = c.body.height / d + 'px'; }
+    }
+    const showFx = fxShown(s.fx);
+    if (showFx || fxOn[i]) {
+      const g = c.fx;
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.clearRect(0, 0, fxc.width, fxc.height);
+      if (showFx) {
+        g.setTransform(S * k * d, 0, 0, S * k * d, VIEW.left * S * k * d, VIEW.up * S * k * d);
+        window.CatFx.drawFx(g, s.fx, s.side, clock, shape.head);
+      }
+      fxOn[i] = showFx;
+    }
   }
 
   const over = $('over').getContext('2d');
@@ -3023,8 +3081,14 @@
     q.look.draw(behind ? under2d : g, q.x, q.y, q.z);
   }
 
+  let inLoop = false;
+  let frameNow = 0;
   function frame(dt) {
+    const nowMs = performance.now();
+    if (document.hidden || gone) { Perf.beginLogic(nowMs, true); return; }
+    Perf.recordLogic(nowMs, !inLoop);
     clock += dt;
+    frameNow = nowMs;
     pumpWheel(performance.now());
     const idle = (performance.now() - lastInput) / 1000;
     const s = set.dnd || gone ? 'dnd' : idle < 45 ? 'busy' : idle < 240 ? 'rest' : 'away';
@@ -3076,7 +3140,8 @@
 
     const d = devicePixelRatio || 1;
     const g = over;
-    const full = !!(w.rope || w.ball || w.yarn || goalShow > 0.01 || fetch || rope || cloths.length || puffs.any || dangle || gauge > 0.01 || cats.some((c) => c.air > 0.5 || c.motion.act));
+    const full = !!(w.rope || w.ball || w.yarn || goalShow > 0.01 || fetch || rope || cloths.length || puffs.any || dangle || gauge > 0.01 ||
+      cats.some((c) => c.air > 0.5 && !((!DESK || set.mode === 'work') && c === cats[me] && typing && !hold)));
     if (full !== shown) { shown = full; $('over').hidden = $('under').hidden = !full; }
     if (full) for (const c of [over, under2d]) {
       c.setTransform(1, 0, 0, 1, 0, 0);
@@ -3098,7 +3163,7 @@
     stepAim(dt);
     steer(dt);
     stepHand(dt);
-    for (const c of cats) drawCat(c, dt);
+    for (const c of cats) drawCat(c, dt, frameNow);
     collide(dt);
     tell();
 
@@ -3173,7 +3238,7 @@
     const ph = panel.size.h / 2;
     const pw = panel.size.w / 2;
     panel.update(dt, min(max(mx, pw + 16), innerWidth - pw - 16), min(max(my + (up ? -38 - ph : 38 + ph), ph + 14), innerHeight - ph - BAR - 12));
-    if (wish.open === 'set' && !$('tab-cat').hidden) drawFace();
+    if (wish.open === 'set' && !$('tab-cat').hidden) { drawFace(); refreshPerf(); }
     if (wish.open === 'set' && !$('tab-look').hidden) pumpLookThumbs();
     if (!paintSession && wish.open === 'set' && !$('tab-look').hidden) { try { drawLookPreview(); } catch {} }
     if (strip.open || strip.look.k > 0.01) strip.update(dt, mx, my + (up ? -72 : 72));
@@ -3205,14 +3270,32 @@
   let hints = 0;
   let greeted = false;
   const test = window.duo = { pushes, shift, pointer, cursor: () => cursorCtl, middleFeedback, lieInWait, letFly, giveUp, pounced, prowling, get aim() { return aim; }, get landing() { return landing; }, ask, request, wheel: queueWheel, flushWheel: pumpWheel, setMove, volumeChanged, get post() { return post; }, frame, world, cats, input, paused: false, get me() { return me; }, get host() { return host; }, get peer() { return peer; }, get rope() { return rope; }, get hold() { return hold; }, openMenu, openPlace, openSettings, dress, get bot() { return bot; }, get dangle() { return dangle; }, net, cloths, trip, far, sync, get led() { return led; }, live, get kept() { return keptAs; }, get peerState() { return [peerState, peerMode]; }, picks, set, hear, wish, get petting() { return petting; }, get level() { return level; }, receiveNet: (m) => onNet(m), appearance: { store: lookStore, sync: lookSync, get peerLook() { return peerLook ? { ...peerLook } : null; }, get target() { return lookSide(); }, get slot() { return lookSide() === 'me' ? 'custom-me' : 'custom-mate'; }, get filter() { return lookFilter; }, get thumbs() { return { instance: lookThumbs.instances, mode: lookThumbs.mode, generated: lookThumbs.generated, pending: lookThumbs.queue.length, failed: lookThumbs.failed, cached: lookThumbs.cache.size, error: lookThumbs.lastError }; } }, paint: { get isOpen() { return !!paintSession; }, get side() { return paintSession ? paintSession.side : null; }, open: openPaintEditor } };
+  let lastRafAt = 0;
+  let upkeepAt = 0;
   function loop(now) {
     requestAnimationFrame(loop);
-    const gap = now - last;
+    const rawGap = lastRafAt ? now - lastRafAt : 1000 / 60;
+    lastRafAt = now;
+    const invisible = !!document.hidden || gone;
     const calm = !shown && !wish.open && !speech.size && performance.now() - max(lastInput, theirsAt) > 1500;
-    if (gap < (calm ? 31 : 10)) return;
-    last = tick = now;
-    if (!test.paused) frame(clamp(gap / 1000, 0.001, 0.05));
-    if (!calm && gap < 1500) pace(gap);
+    const sched = Perf.beginLogic(now, invisible, calm);
+    if (!invisible && sched.run && !test.paused) {
+      const dt = !last || sched.resume ? 1 / 60 : clamp((now - last) / 1000, 0.001, 0.05);
+      last = tick = now;
+      inLoop = true;
+      try { frame(dt); } finally { inLoop = false; }
+    } else if (test.paused || sched.hidden) {
+      if (test.paused) last = tick = now;
+      if (sched.hidden) last = 0;
+    }
+    // Automatic drawing-quality control observes the browser's rAF cadence,
+    // independently of the active mode's logic/draw budget.
+    if (!invisible && !calm && rawGap < 1500) pace(rawGap);
+    if (invisible && now >= upkeepAt) {
+      upkeepAt = now + 250;
+      if (cursorCtl) try { cursorCtl.sync(); } catch {}
+      pumpWheel(performance.now());
+    }
   }
   let slow = 0;
   let mean = 16;
@@ -3242,5 +3325,12 @@
   showSettings();
   renderLookPresets();
   syncLookEditor();
+  Perf.attach({ set, test, petCount: 2, onModeChange(mode) {
+    $('perf-mode').value = mode;
+    keep();
+  } });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) Perf.beginLogic(performance.now(), true);
+  });
   requestAnimationFrame(loop);
 })();

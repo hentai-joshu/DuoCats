@@ -1,8 +1,10 @@
-# DuoCats · 个人版 0.4.2
+# DuoCats · 个人版 0.4.3 本地试用版
 
-**[Windows x64 免安装版](https://github.com/hentai-joshu/DuoCats/releases/download/v0.4.2/DuoCats-Windows-x64.exe)** · **[Apple Silicon Mac 版](https://github.com/hentai-joshu/DuoCats/releases/download/v0.4.2/DuoCats-macOS-arm64.zip)** · [发布说明与校验值](https://github.com/hentai-joshu/DuoCats/releases/tag/v0.4.2)
+在「设置 → 习惯 → 性能模式」选择节能、均衡（默认）或高画质。展开「查看实时帧率」可分别查看两只宠物的绘制频率。下方链接仍指向已发布的 v0.4.2。
 
-先退出旧版。Windows 需要 WebView2 Runtime，下载后直接运行。Mac 解压后打开应用。Windows 程序未签名，Mac 采用本地签名且未经 Apple 公证，请核实下载来源和校验值。建议两端同时升级。
+**[Windows x64 免安装版](https://github.com/hentai-joshu/DuoCats/releases/download/v0.4.3/DuoCats-Windows-x64.exe)** · **[Apple Silicon Mac 版](https://github.com/hentai-joshu/DuoCats/releases/download/v0.4.3/DuoCats-macOS-arm64.zip)** · [发布说明与校验值](https://github.com/hentai-joshu/DuoCats/releases/tag/v0.4.3)
+
+先退出旧版。Windows 需要 WebView2 Runtime，下载后直接运行。Mac 解压后打开应用。设置中的性能模式提供节能、均衡和高画质三档，实时帧率面板只显示本机渲染状态。Windows 程序未签名，Mac 采用本地签名且未经 Apple 公证，请核实下载来源和校验值。建议两端同时升级。
 
 右键桌宠或打开菜单栏图标，进入「设置 → 配对」。将 12 位配对码私下发给对方，由对方输入并按界面提示确认。两端保持运行，可在连接诊断中查看直连或中继状态。
 

@@ -143,7 +143,7 @@ test('品种清单：真实 CatLooks 提供 10 猫 + 5 犬，顺序和中文名�
   assert.deepEqual(Array.from(L.SLOTS), HAND_SLOTS, '手绘槽仍只有原来的五个');
 });
 
-test('index.html/style.css：筛选条可访问、空预设可断言、许可版本更新到 0.4.2', () => {
+test('index.html/style.css：筛选条可访问、空预设可断言、许可版本更新到 0.4.3', () => {
   const start = html.indexOf('<div id="look-filters"');
   const end = html.indexOf('</div>', start);
   assert.ok(start >= 0 && end > start, '有筛选条容器');
@@ -158,9 +158,9 @@ test('index.html/style.css：筛选条可访问、空预设可断言、许可版
   for (const m of buttons.slice(1)) assert.match(m[2], /aria-pressed="false"/);
   assert.ok(html.includes('id="look-filters"') && html.includes('id="look-breeds"') && html.includes('id="look-presets"'));
   assert.match(html, /<p class="look-presets-empty" role="status">还没有本地预设<\/p>/);
-  assert.match(html, /<details class="local-info" id="licenses"><summary>双猫个人版 0\.4\.2 · 许可与署名<\/summary>/);
+  assert.match(html, /<details class="local-info" id="licenses"><summary>双猫个人版 0\.4\.3 · 许可与署名<\/summary>/);
   assert.ok(!html.includes('双猫个人版 0.4.1'), '许可摘要不再停留在 0.4.1');
-  assert.match(main, /双猫 0\.4\.2 · /, '连接诊断版本同步到 0.4.2');
+  assert.match(main, /双猫 0\.4\.3 · /, '连接诊断版本同步到 0.4.3');
   assert.match(css, /#tab-look \.look-filters \{ display: grid;/);
   assert.match(css, /#tab-look \.look-filters button\[aria-pressed="true"\]/);
   assert.match(css, /#tab-look \.look-breed-thumb \{/);

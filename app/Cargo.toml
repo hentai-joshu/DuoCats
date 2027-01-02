@@ -1,6 +1,6 @@
 [package]
 name = "duo-cats"
-version = "0.4.2"
+version = "0.4.3"
 description = "DuoCats Core: lightweight two-cat P2P desktop companion"
 edition = "2021"
 rust-version = "1.92"
