@@ -75,6 +75,7 @@
     let line = null;
     let online = null;
     let trouble = '';
+    let tries = 0;
     const peerId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 128 ? id : '';
     const isMail = (q) => q && ['paper', 'cloth', 'blanket'].includes(q.kind);
     const validId = (id) => typeof id === 'string' && /^[a-z0-9]{24}$/.test(id);
@@ -168,7 +169,7 @@
     function open(resetPeer = false) {
       const mine = ++turn;
       const page = new Channel();
-      disconnected(); online = null; slot = 0; trouble = '';
+      disconnected(); online = null; slot = 0; trouble = ''; tries = 0;
       page.onmessage = (raw) => {
         if (mine !== turn || typeof raw !== 'string' || raw.length < 2) return;
         const m = safeParse(raw.slice(1), null);
@@ -182,7 +183,7 @@
           if (contact && contact !== who) { resetContact(); slot = 0; alone(true); }
           contact = active = who;
           store.set(CONTACT, who); store.set(FRIEND, who);
-          up = true; trouble = ''; store.set(MET, '1');
+          up = true; trouble = ''; tries = 0; store.set(MET, '1');
           if (m.role === 'guest') { slot = 1; on({ t: 'hello', slot: 1, host: 0, peer: true, met: true, mail: [] }); }
           else { if (slot) { slot = 0; alone(); } on({ t: 'join', host: 0 }); }
         } else if (m.up === false) { disconnected(); on({ t: 'leave' }); }
@@ -193,7 +194,10 @@
         else if (m.moved) { on({ t: 'leave' }); open(); return; }
         else if (m.old) trouble = '对方的版本和这边不一样，两边都要换成同一版';
         else if (m.asked) trouble = '对方那边在问是不是你，等对方点“让进来”';
-        else if (m.missed) { if (trouble) trouble = ''; }
+        else if (m.nobody || m.missed) {
+          tries++;
+          trouble = (m.nobody ? '还没找到对方，对方的双猫开着吗？' : '还没接通，正在接着试。') + (tries > 4 ? '试了好几次了：请对方也填一下你的码，有的网络只有一边能拨通' : '');
+        }
         else if (m.full && !up) { on({ t: 'full', far: true }); return; }
         on({ t: 'info' });
       };
@@ -216,6 +220,7 @@
         const path = up ? (line ? `${ROADS[line.by]}，来回 ${line.ms} 毫秒` : '') : trouble || (online === false ? '暂时连不上配对服务，正在重试' : '');
         return [path, pending.length && `待发送或待确认 ${pending.length} 条`, unconfirmed && `旧版不支持回执，${unconfirmed} 条未确认`].filter(Boolean).join(' · ');
       },
+      get state() { return { up, online, road: up && line ? line.by : '', ms: up && line ? line.ms : 0, trouble, dialing: !!far }; },
       get hint() { return up && line && line.by === 'relay' ? '。想快些：一边换个网络，或两边都装 Tailscale' : ''; },
       welcome(id) {
         if (!peerId(id)) return;

@@ -19,6 +19,7 @@ MAC_CONFIG="$APP_SRC/tauri.macos.conf.json"
 CARGO_TOML="$APP_SRC/Cargo.toml"
 ICON="$APP_SRC/icons/icon.icns"
 LICENSE="$ROOT/LICENSE"
+UPSTREAM_LICENSE="$ROOT/src/upstream-license.txt"
 OUT_ARG="$1"
 BIN="${2:-$APP_SRC/target/release/duo-cats}"
 
@@ -30,7 +31,7 @@ if [[ ! -f "$BIN" || ! -x "$BIN" ]]; then
   echo "错误：找不到可执行的 release 二进制：$BIN" >&2
   exit 66
 fi
-for input in "$CONFIG" "$CARGO_TOML" "$ICON" "$LICENSE"; do
+for input in "$CONFIG" "$CARGO_TOML" "$ICON" "$LICENSE" "$UPSTREAM_LICENSE"; do
   if [[ ! -f "$input" ]]; then
     echo "错误：缺少打包输入文件：$input" >&2
     exit 66
@@ -102,6 +103,7 @@ mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
 install -m 755 "$BIN" "$CONTENTS/MacOS/duo-cats"
 install -m 644 "$ICON" "$CONTENTS/Resources/icon.icns"
 install -m 644 "$LICENSE" "$CONTENTS/Resources/LICENSE"
+install -m 644 "$UPSTREAM_LICENSE" "$CONTENTS/Resources/upstream-license.txt"
 install -m 644 "$ROOT/src/vendor/"*.LICENSE.md "$CONTENTS/Resources/"
 install -m 644 "$ROOT/src/vendor/zcool-kuaile/LICENSE" "$CONTENTS/Resources/font-LICENSE.txt"
 install -m 644 "$ROOT/src/calls/SOURCES.md" "$CONTENTS/Resources/audio-SOURCES.md"
@@ -144,6 +146,13 @@ cat > "$CONTENTS/Info.plist" <<EOF
 EOF
 
 /usr/bin/plutil -lint "$CONTENTS/Info.plist" >/dev/null
+
+for resource in LICENSE upstream-license.txt; do
+  if [[ ! -s "$CONTENTS/Resources/$resource" ]]; then
+    echo "错误：Mac bundle 缺少许可证资源：$resource" >&2
+    exit 65
+  fi
+done
 
 /usr/bin/codesign --force --deep --sign - --timestamp=none "$STAGE"
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$STAGE"

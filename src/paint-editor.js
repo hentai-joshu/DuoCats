@@ -237,8 +237,8 @@
 
     const head = el('div', 'paint-head');
     const heading = el('div', 'paint-heading');
-    heading.appendChild(el('b', null, { text: '给猫身上上色' }));
-    heading.appendChild(el('span', null, { text: '左键画，右键拖动转猫' }));
+    heading.appendChild(el('b', null, { text: '绘制宠物花色' }));
+    heading.appendChild(el('span', null, { text: '左键绘制，右键拖动旋转' }));
     const closeEl = el('button', 'paint-icon', { id: 'paint-close', type: 'button', 'aria-label': '关闭', text: '✕' });
     head.appendChild(heading);
     head.appendChild(closeEl);
@@ -390,6 +390,12 @@
     let lastSize = '';
     let previewPaint = null;
     let previewVersion = -1;
+    let renderState = renderer?.state;
+    const stopWatching = R._debug?.onChange?.(() => {
+      if (state.closed || renderState === renderer?.state) return;
+      renderState = renderer?.state;
+      invalidate();
+    });
 
     function buildFor() { return state.elev ? Object.assign({}, build, { view: state.elev }) : build; }
 
@@ -407,6 +413,7 @@
 
     function hintText() {
       if (!renderer) return '这台机器没有可用的 WebGL2，只能预览界面，无法作画。';
+      if (renderer.plain) return '简化预览中，暂时无法落笔。已有笔迹保留，恢复后会自动显示。';
       if (!canPaint) return '渲染器的拾取接口还未就绪，暂时无法落笔。';
       return '';
     }
@@ -515,6 +522,9 @@
       const shape = P.solve(pose, state.yaw * DEG, buildFor());
       state.shape = shape;
       renderer.render(shape, ppu, 0, 0, 2, 0.9);
+      const hint = hintText();
+      if (hintEl.textContent !== hint) hintEl.textContent = hint;
+      hintEl.hidden = !hint;
 
       if (whisk.width !== canvas.width || whisk.height !== canvas.height) {
         whisk.width = canvas.width;
@@ -550,7 +560,7 @@
 
     // ---- hit testing: device pixels, canvas top-left origin, straight into renderer.pick
     function hitAtPixels(px, py) {
-      if (!canPaint) return null;
+      if (!canPaint || renderer.plain) return null;
       let h = null;
       try { h = renderer.pick(px, py); } catch (e) { h = null; }
       if (!h) return null;
@@ -756,14 +766,9 @@
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
       if (observer) observer.disconnect(); else window.removeEventListener('resize', invalidate);
       document.removeEventListener('keydown', onKey, true);
-      // A browser only keeps ~16 WebGL2 contexts alive per tab. Opening the panel over and over
-      // without releasing this one would make renderer creation fail after a dozen open/close cycles.
-      if (renderer && renderer.gl) {
-        try {
-          const ext = renderer.gl.getExtension('WEBGL_lose_context');
-          if (ext) ext.loseContext();
-        } catch (e) { /* already lost */ }
-      }
+      // The desktop pets and previews share this context. Release only the editor view.
+      stopWatching?.();
+      renderer?.dispose?.();
       renderer = null;
       if (root.parentNode) root.parentNode.removeChild(root);
       active = null;

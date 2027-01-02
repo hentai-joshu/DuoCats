@@ -984,10 +984,12 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "duo-cats"
-version = "0.3.4"
+version = "0.4.2"
 dependencies = [
  "iroh",
  "objc2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
  "serde",
  "serde_json",
@@ -995,6 +997,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tokio",
+ "webview2-com",
  "windows 0.61.3",
 ]
 

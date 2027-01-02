@@ -25,9 +25,12 @@
   let cursorCtl = null;
   const MOVE_MODES = Pointer.MOVE_MODES;
   const ACTS_ALLOW = new Set(['swat', 'scroll', 'purr', 'dizzy', 'meow']);
-  const TOUCH_ALLOW = new Set(['rub2', 'lift', 'drop', 'punch']);
+  const TOUCH_ALLOW = new Set(['rub2', 'lift', 'drop', 'punch', 'pounce']);
+  const ABLE = 2;
+  let peerAble = 1;
 
   const set = { small: 0.4, other: 0.5, where: 'follow', spotX: HOME.x, spotY: HOME.y, lag: 0.07, mode: 'stay', move: 'follow', feedback: true, volumeMeow: false, cursor: 'system', cursorSize: 1, cursorStroke: 'auto', cursorColor: '#cf2b37', dnd: false, visit: true, name: '', look: '', mate: '', sound: 0.6, theirs: '', screens: true };
+  set.avoidTyping = true;
   try {
     const q = JSON.parse(localStorage.getItem(KEY) || '{}');
     if (q && typeof q === 'object' && !Array.isArray(q)) {
@@ -128,7 +131,18 @@
   };
 
   const world = window.World.create((ev) => { happen(ev); net.send({ t: 'ev', ev }); });
-  const request = (slot, m) => { if (host) world.request(slot, m, false); else if (slot === me) net.send({ t: 'req', m }); };
+  let kicks = 0;
+  const guessed = {};
+  const late = () => clamp(trip.rtt / 2000, 0, 0.06);
+  const guess = (ev) => { if (ev && ev.who === me && clock - (guessed[ev.e] || -9) > 0.12) { guessed[ev.e] = clock; happen(ev); } };
+  const stale = (ev) => ev.who === me && ['hit', 'swat', 'trap', 'tap', 'steal'].includes(ev.e) && clock - (guessed[ev.e] === undefined ? -9 : guessed[ev.e]) < 0.7;
+  const request = (slot, m) => {
+    if (host) { world.request(slot, m, false); return; }
+    if (slot !== me) return;
+    if (m.t === 'kick') m.k = ++kicks;
+    net.send({ t: 'req', m });
+    if (m.t === 'kick' && world.ahead) world.ahead.kick(me, m, guess);
+  };
   const ask = (m) => request(me, m);
 
   const sync = window.CatSync.create();
@@ -163,7 +177,7 @@
     const now = performance.now();
     const mine = cats[me].motion;
     const holds = w.ball && w.ball.hold >= 0;
-    led = peer && sync.on && !cats[y].cover && !fetch && (set.where === 'follow' || inGame(y) && !!(w.rope || w.ball && (w.ball.hold === y || w.ball.joined[me])));
+    led = peer && sync.on && !cats[y].cover && !fetch && !match() && (set.where === 'follow' || inGame(y) && !!(w.rope || w.ball && (w.ball.hold === y || w.ball.joined[me])));
     if (led) pointer.wasLed = true;
     if (led) {
       const o = sync.ahead;
@@ -177,7 +191,7 @@
       nigh = l - closing * 0.55 < (nigh ? 340 : 260);
       grown = l - max(0, closing) * 0.2 < (grown ? 230 : 180);
     } else nigh = grown = false;
-    sync.step(now - tick < 40 ? tick : now, led && nigh && !holds && !(mine.laid && cats[y].motion.laid), mine.laid);
+    sync.step(now - tick < 40 ? tick : now, led && nigh && !holds && !w.yarn && !(mine.laid && cats[y].motion.laid), mine.laid);
     if (!peer || !far.on) return;
     const p = w.rope && w.rope.tug ? far : sync.mouse;
     q.x = p.x;
@@ -191,8 +205,9 @@
   const reachable = () => botOn() || peer && peerState !== 'dnd';
   const inGame = (i) => {
     const w = world.state;
-    return !!(w.rope && !w.rope.gone && w.rope.joined[i] || w.ball && !w.ball.gone && w.ball.joined[i] && !w.ball.mail);
+    return !!(w.rope && !w.rope.gone && w.rope.joined[i] || w.ball && !w.ball.gone && w.ball.joined[i] && !w.ball.mail || w.yarn && !w.yarn.gone && w.yarn.joined[i]);
   };
+  const match = () => { const y = world.state.yarn; return !!(y && !y.gone); };
   let peerName = '';
   const ta = () => peerName || 'TA';
   let theirs = null;
@@ -235,6 +250,11 @@
       c.name = slot;
       c.look = L.of(slot);
       c.appearanceBase = norm.base;
+      // Apply the real breed before the first motion update, including remote and preset swaps.
+      Object.assign(c.motion.tune, {
+        breed: norm.base, dog: c.look.kind === 'dog', heavy: c.look.heavy || 0,
+        stride: c.look.build.stride || 1, face: false,
+      });
       c.draw.coat(slot);
       if (baseChanged && clock > 1) Sound.play('pop', { x: c.motion.body.x / W * 2 - 1 });
       dots[i] = c.look.dot;
@@ -261,7 +281,7 @@
     el.hidden = true;
     return { kind, el, g: c.getContext('2d'), d, hot: 0, dx, dy, icon, b: Bubble.create({ w: 90, h: 86, heavy: 3.5, el, float: 0.8, from: () => crown(who()) }) };
   }
-  const OWN = [['rope', '红线'], ['paper', '纸团'], ['blanket', '毯子'], ['set', '设置']];
+  const OWN = [['rope', '红线'], ['paper', '纸团'], ['blanket', '毯子'], ['yarn', '足球'], ['set', '设置']];
   const button = (box, kind, name) => {
     const el = document.createElement('button');
     el.type = 'button';
@@ -276,7 +296,7 @@
     return el;
   };
   const picks = {
-    own: OWN.map(([kind, name], i) => pickOf(button($('menu'), kind, name), kind, (i - 1.5) * 102, [-92, -138, -138, -92][i], () => me, (g, t, hot) => T.icon(g, kind, t, hot))),
+    own: OWN.map(([kind, name], i) => pickOf(button($('menu'), kind, name), kind, (i - 2) * 98, [-84, -132, -150, -132, -84][i], () => me, (g, t, hot) => T.icon(g, kind, t, hot))),
   };
   const strip = Bubble.create({ el: $('where'), fit: $('where'), heavy: 3.4, float: 0.5, box: true, from: () => crown(you()) });
   const sheetOfPaper = Bubble.create({ el: $('write'), fit: $('write'), heavy: 3.8, float: 0.7, from: () => crown(me) });
@@ -298,7 +318,7 @@
     if (m.t === 'hello') {
       if (m.resetPeer) {
         inbox = [];
-        world.state = { rope: null, ball: null };
+        world.state = { rope: null, ball: null, yarn: null, score: [0, 0] };
         shownBall = null;
         fetch = null;
         rope = null;
@@ -324,6 +344,8 @@
       peerGirth = 1;
       nuzzleEnd();
       letUp();
+      peerAble = 1;
+      giveUp();
       pushes[0] = pushes[1] = 0;
       cloths.forEach((o) => { if (o.on >= 0) uncover(o.on); });
       const mineAt = { ...input[me] };
@@ -334,7 +356,7 @@
       linked = ready = true;
       bot = window.Partner.create(you(), (slot, q) => world.request(slot, q, false));
       peerState = peer ? 'busy' : met ? 'away' : 'busy';
-      if (peer) world.state = { rope: null, ball: null };
+      if (peer) world.state = { rope: null, ball: null, yarn: null, score: [0, 0] };
       if (!met && set.theirs) { set.theirs = ''; keep(); }
       if (!peer) { peerLook = null; lookRx.reset(); }
       dress();
@@ -370,6 +392,8 @@
       keptAs = '';
       peerMode = 'stay';
       peerGirth = 1;
+      peerAble = 1;
+      giveUp();
       const b = world.state.ball;
       if (b && b.mail) world.state.ball = null;
       world.drop();
@@ -385,7 +409,7 @@
       say($('say'), you(), `${ta()}来了`, 3);
       showPair();
     } else if (m.t === 'leave') {
-      peer = false; host = true; peerState = 'away'; theirs = null; keptAs = '';
+      peer = false; host = true; peerState = 'away'; theirs = null; keptAs = ''; peerAble = 1; giveUp();
       world.drop();
       peerLook = null;
       lookRx.reset();
@@ -396,7 +420,7 @@
       const sid = String(m.id || '').slice(0, 128);
       if (sid && sid !== shut) { knocks = sid; if (wish.open !== 'set') openSettings('pair'); else showPair(); }
     } else if (m.t === 'lost') {
-      peer = false; linked = false; host = true; ready = ready || !m.far;
+      peer = false; linked = false; host = true; ready = ready || !m.far; peerAble = 1; giveUp();
       world.drop();
       peerLook = null;
       lookRx.reset();
@@ -418,6 +442,7 @@
       peerState = STATES.has(m.s) ? m.s : 'busy';
       peerMode = MODES.has(m.m) ? m.m : 'stay';
       peerGirth = m.z ? fin(m.z, 0.25, 1, 1) : 1;
+      peerAble = m.v ? fin(m.v, 1, 99, 1) : 1;
       keptNow(WHERES.has(m.w) ? m.w : 'follow');
     } else if (m.t === 'p') {
       if (!timely(m)) return;
@@ -433,10 +458,10 @@
     } else if (m.t === 'req' && host) {
       world.request(you(), m.m, true);
     } else if (m.t === 'w' && !host) {
-      if (timely(m)) world.applyRemote(m.s);
+      if (timely(m)) { world.applyRemote(m.s); world.ahead.heard((Number(m.e) > 0 ? Number(m.e) + (Number(m.h) || 0) + late() * 750 : performance.now()) / 1000); }
     } else if (m.t === 'ev' && !host) {
       const ev = sanitizeEvent(m.ev);
-      if (ev) happen(ev);
+      if (ev && !stale(ev)) happen(ev);
     } else if (m.t === 'blanket' || m.t === 'later') {
       const item = sanitizeInboxItem(m.t === 'blanket' ? { kind: 'blanket', at: m.at } : m);
       if (!item || inbox.length >= 8) return false;
@@ -459,12 +484,13 @@
       }
     } else if (m.t === 'act') {
       if (m.name === 'push') pushes[you()] = m.arg && m.arg.on === 1 ? clock + 5 : 0;
+      else if (m.name === 'aim' || m.name === 'strike') prowling(you(), m.name, m.arg);
       else if (ACTS_ALLOW.has(m.name)) {
         const arg = m.name === 'swat' ? (m.arg === -1 || m.arg === 0 || m.arg === 1 ? m.arg : 1) : m.name === 'scroll' ? fin(m.arg, -300, 300, 0) : undefined;
         playAct(you(), m.name, arg, !inGame(you()) && m.name !== 'meow');
       }
     } else if (m.t === 'touch') {
-      if (TOUCH_ALLOW.has(m.how)) touched(m.how);
+      if (TOUCH_ALLOW.has(m.how)) touched(m.how, fin(m.p, 0, 1, 0));
     } else if (m.t === 'thanks') {
       uncover(you());
       cats[you()].motion.start('purr');
@@ -504,7 +530,7 @@
     switch (raw.e) {
       case 'crumple': return { e: 'crumple', x: fin(raw.x, -200, W + 200, W / 2), v: fin(raw.v, 0, 5000, 0) };
       case 'taut': return { e: 'taut' };
-      case 'drop': return (raw.kind === 'rope' || raw.kind === 'paper') && by >= 0 ? { e: 'drop', kind: raw.kind, by } : null;
+      case 'drop': return (raw.kind === 'rope' || raw.kind === 'paper' || raw.kind === 'yarn') && by >= 0 ? { e: 'drop', kind: raw.kind, by } : null;
       case 'plop': return who >= 0 ? { e: 'plop', who, power: fin(raw.power, 0, 1, 0.5) } : null;
       case 'heave': return who >= 0 ? { e: 'heave', who, power: fin(raw.power, 0, 1, 0.5), held: !!raw.held } : null;
       case 'win': return who >= 0 ? { e: 'win', who, x: fin(raw.x, 40, W - 40, W / 2), y: fin(raw.y, 100, H - 10, H - 20) } : null;
@@ -512,8 +538,15 @@
       case 'sink': return { e: 'sink', kind: 'rope' };
       case 'swat': return who >= 0 ? { e: 'swat', who, side: raw.side === -1 ? -1 : 1 } : null;
       case 'opened': return who >= 0 ? { e: 'opened', who } : null;
-      case 'leave': return raw.kind === 'rope' || raw.kind === 'paper' ? { e: 'leave', kind: raw.kind } : null;
-      case 'out': return raw.kind === 'rope' || raw.kind === 'paper' ? { e: 'out', kind: raw.kind } : null;
+      case 'leave': return raw.kind === 'rope' || raw.kind === 'paper' || raw.kind === 'yarn' ? { e: 'leave', kind: raw.kind } : null;
+      case 'out': return raw.kind === 'rope' || raw.kind === 'paper' || raw.kind === 'yarn' ? { e: 'out', kind: raw.kind } : null;
+      case 'hit': return who >= 0 ? { e: 'hit', who, x: fin(raw.x, -200, W + 200, W / 2), y: fin(raw.y, 0, H, H / 2), power: fin(raw.power, 0, 1, 0.5) } : null;
+      case 'steal': return who >= 0 ? { e: 'steal', who, x: fin(raw.x, -200, W + 200, W / 2), y: fin(raw.y, 0, H, H / 2) } : null;
+      case 'trap': return who >= 0 ? { e: 'trap', who } : null;
+      case 'tap': return who >= 0 ? { e: 'tap', who, x: fin(raw.x, -200, W + 200, W / 2), y: fin(raw.y, 0, H, H / 2) } : null;
+      case 'thud': return { e: 'thud', x: fin(raw.x, -200, W + 200, W / 2), y: fin(raw.y, 0, H, H / 2), wall: raw.wall ? 1 : 0 };
+      case 'post': return { e: 'post', x: fin(raw.x, -200, W + 200, W / 2), y: fin(raw.y, 0, H, H / 2) };
+      case 'goal': return raw.side === 0 || raw.side === 1 ? { e: 'goal', side: raw.side, who: 1 - raw.side, end: !!raw.end } : null;
       default: return null;
     }
   }
@@ -523,11 +556,14 @@
     $('error').textContent = text;
   }
 
-  const THROAT = new Set(['meow', 'mew', 'trill', 'growl', 'screech', 'yawn', 'sneeze']);
+  const THROAT = new Set(['meow', 'mew', 'trill', 'growl', 'screech', 'yawn', 'sneeze', 'bark', 'whine']);
+  const CRY = { meow: 'bark', mew: 'whine', trill: 'whine', growl: 'bark', screech: 'bark' };
+  const isDog = (i) => cats[i].look.kind === 'dog';
   const pan = (x) => x / W * 2 - 1;
   function noise(slot, name, o = {}) {
     const c = cats[slot];
-    Sound.play(name, { ...o, rate: (o.rate || 1) * (THROAT.has(name) ? c.look.voice : 1), gain: (o.gain || 1) * (0.5 + 0.5 * min(1, c.size)), x: pan(c.motion.body.x) });
+    const n = isDog(slot) && CRY[name] || name;
+    Sound.play(n, { ...o, rate: (o.rate || 1) * (n === 'bark' ? Math.sqrt(c.look.voice) : THROAT.has(n) ? c.look.voice : 1), gain: (o.gain || 1) * (0.5 + 0.5 * min(1, c.size)), x: pan(c.motion.body.x) });
   }
   const ACTS = {
     yawn: [[0.2, 'yawn']],
@@ -551,9 +587,9 @@
     if (s.act !== q.act) { q.act = s.act; q.at = clock; q.n = 0; }
     const list = ACTS[s.act];
     if (list) while (q.n < list.length && clock - q.at >= list[q.n][0]) { const [, name, o] = list[q.n++]; noise(i, name, o); }
-    Sound.loop('purr' + i, 'purring', max(s.fx.purr || 0, s.act === 'nuzzle' ? 0.8 : 0) * big, at);
+    Sound.loop('purr' + i, 'purring', isDog(i) ? 0 : max(s.fx.purr || 0, s.act === 'nuzzle' ? 0.8 : 0) * big, at);
     q.nap = s.sleep > 0.7 ? q.nap + dt : 0;
-    Sound.loop('nap' + i, c.look.heavy ? 'snoring' : 'napping', q.nap ? clamp(1 - (q.nap - 16) / 6, 0, 1) * big * 0.8 : 0, at);
+    Sound.loop('nap' + i, isDog(i) || c.look.heavy ? 'snoring' : 'napping', q.nap ? clamp(1 - (q.nap - 16) / 6, 0, 1) * big * 0.8 : 0, at);
     if (c.size > 0.8 && s.air < 1 && c.pace > 420 && !c.pull) {
       q.step += dt * min(13, 6 + c.pace / 160);
       if (q.step > 1) { q.step = 0; noise(i, 'tap', { gain: 0.6 }); }
@@ -575,6 +611,7 @@
       bot.wake();
       Sound.play('whoosh', { gain: 0.6, rate: 0.8 });
       if (ev.by === you()) say($('say'), you(), '', 3.2, ev.kind);
+      if (ev.kind === 'yarn' && !did.ball) { did.ball = true; say($('mine'), me, '走过去就能推着跑，左键射门，碰到球就能断', 5); }
     } else if (ev.e === 'plop') {
       for (const i of [0, 1]) {
         const [x, y] = floorDir(i);
@@ -614,6 +651,31 @@
     } else if (ev.e === 'sink') {
       if (rope) rope.sink();
       letGo(true);
+    } else if (ev.e === 'steal') {
+      noise(ev.who, 'pat');
+      strokes(ev.x, ev.y - 6, 6, 0.4);
+      if (clock > stealAt) { stealAt = clock + 1.4; say(ev.who === me ? $('mine') : $('say'), ev.who, ['断！', '拿来！', '我的球'][floor(random() * 3)], 0.8); }
+    } else if (ev.e === 'trap') noise(ev.who, 'pat', { gain: 0.5 });
+    else if (ev.e === 'tap') noise(ev.who, 'tap', { gain: 0.7, rate: 0.8 });
+    else if (ev.e === 'thud') Sound.play(ev.wall ? 'thud' : 'land', { x: pan(ev.x), gain: 0.3, rate: 1.3 });
+    else if (ev.e === 'post') { Sound.play('tap', { x: pan(ev.x), gain: 0.8, rate: 0.55 }); strokes(ev.x, ev.y, 5, 0.4); }
+    else if (ev.e === 'hit') {
+      Sound.play('pat', { x: pan(ev.x), gain: 0.5 + 0.5 * ev.power, rate: 0.85 });
+      if (ev.power > 0.35) strokes(ev.x, ev.y, 5 + Math.round(4 * ev.power), 0.5);
+    } else if (ev.e === 'goal') {
+      T.net[ev.side] = 1;
+      pop[1 - ev.side] = 1;
+      const f = world.field;
+      const gx = ev.side ? f.r - 60 : f.l + 60;
+      const gy = (f.top + H) / 2;
+      for (let j = 0; j < (ev.end ? 5 : 2); j++) puffs.heart(gx, gy - 40, gx + (random() - 0.5) * 160, gy - 120 - random() * 60, 1.1 + random() * 0.5, 2);
+      strokes(gx, gy - 30, 12, 0.8);
+      Sound.play(ev.end ? 'win' : 'tap', { x: pan(gx) * 0.5, rate: ev.end ? 1 : 1.35 });
+      c(ev.who).start(ev.end ? 'purr' : 'meow');
+      noise(ev.who, 'meow', { gain: 0.8 });
+      c(1 - ev.who).start('plop');
+      say(ev.who === me ? $('mine') : $('say'), ev.who, ev.end ? '赢啦！' : '进！', 1.6);
+      letGo(true);
     } else if (ev.e === 'swat') {
       c(ev.who).swat(ev.side);
     } else if (ev.e === 'opened') {
@@ -632,7 +694,12 @@
       puffs.add('hit', x + Math.cos(a) * 58 * farDist, y + Math.sin(a) * 50 * farDist, Math.cos(a) * 210, Math.sin(a) * 210);
     }
   };
-  const did = { shake: false, heave: false };
+  const did = { shake: false, heave: false, ball: false };
+  const pop = [0, 0];
+  let stealAt = 0;
+  let joinAt = 0;
+  let goalShow = 0;
+  let shownYarn = null;
   let twang = 0;
   let gauge = 0;
   let knot = [0, 0];
@@ -725,7 +792,7 @@
     if (name === 'swat') m.swat(arg);
     else if (name === 'scroll') m.scroll(arg);
     else if (['purr', 'dizzy', 'meow'].includes(name) && !nuzzleOn) m.start(name);
-    if (name === 'meow') { say(slot === me ? $('mine') : $('say'), slot, '喵！', 1.1); noise(slot, 'meow'); }
+    if (name === 'meow') { say(slot === me ? $('mine') : $('say'), slot, isDog(slot) ? '汪！' : '喵！', 1.1); noise(slot, 'meow'); }
     if (quietly) return;
     if (name === 'swat') {
       const g = cats[slot].size > 0.8 ? 1 : 0.55;
@@ -739,10 +806,11 @@
     playAct(me, name, arg);
     if (peer && myState !== 'dnd' && (name === 'meow' || inGame(me) || clock > actAt)) { actAt = clock + 0.35; net.send({ t: 'act', name, arg }); }
   }
-  function touched(how) {
+  function touched(how, p = 0) {
     const m = cats[me].motion;
     const o = cats[you()];
-    if (how === 'rub2') { if (rubbed < clock) say($('say'), you(), '摸摸', 1.8); rubbed = clock + 1.5; }
+    if (how === 'pounce') pounced(me, clamp(fin(p, 0, 1, 0.6), 0, 1));
+    else if (how === 'rub2') { if (rubbed < clock) say($('say'), you(), '摸摸', 1.8); rubbed = clock + 1.5; }
     else if (how === 'lift' && !dangle && !nuzzleOn && !cats[me].cover) { say($('say'), you(), '拎起来！', 1.6); liftUp(me, m.body.y, false); }
     else if (how === 'drop' && dangle && dangle.slot === me) letDrop(0, 0);
     else if (how === 'punch') { m.bump(90, 0, 0.7); strokes(m.body.x, m.body.y - 40 * cats[me].size, 7); noise(me, 'clap'); o.motion.swat(1); }
@@ -839,6 +907,115 @@
     }
   }
 
+  let aim = null;
+  let landing = null;
+  let theirAim = 0;
+  let lastFlyAt = -9;
+  const tellAct = (name, arg) => { if (peer && myState !== 'dnd') net.send({ t: 'act', name, arg }); };
+  function quarry(slot) {
+    const p = input[slot];
+    const b = cats[slot].motion.body;
+    const o = cats[1 - slot];
+    const q = o.motion.body;
+    const near = hypot(q.x - b.x, (q.y - b.y) * 1.4) < 260;
+    const cat = present() && near && !o.cover && (hypot(p.x - q.x, p.y - q.y + 30) < 150 || hypot(p.x - b.x, p.y - b.y) < 100);
+    return cat ? { x: q.x, y: q.y, far: 128, low: H - 2, cat } : { x: p.x, y: p.y, low: H - 2, cat };
+  }
+  function lieInWait() {
+    if (!set.feedback || typing || nuzzleOn > clock) return false;
+    const w = world.state;
+    const c = cats[me];
+    if (paintSession || set.mode === 'work' || aim || hand || dangle || hold || press || gone || wish.open || c.cover || c.holds || w.rope && (w.rope.tug || w.rope.hold[me] >= 0) || /fly|dizzy|plop|nuzzle|leap/.test(c.motion.act || '')) return false;
+    aim = { t: 0, told: 0, here: false };
+    c.motion.aim(quarry(me));
+    tellAct('aim', 1);
+    return true;
+  }
+  function giveUp() {
+    if (!aim) return;
+    aim = null;
+    cats[me].motion.aim(null);
+    tellAct('aim', 0);
+  }
+  function letFly() {
+    if (!aim) return false;
+    const { t } = aim;
+    const c = cats[me];
+    const b = c.motion.body;
+    const q = quarry(me);
+    const dx = q.x - b.x;
+    const dy = q.y - b.y;
+    const d = hypot(dx, dy) || 1;
+    const p = clamp((t - 0.15) / 1.05, 0, 1);
+    const l = clamp(d - (q.cat ? 88 : 42 * (c.motion.tune.scale || 1) * c.size), q.cat ? 4 : 14, 90 + 260 * p);
+    const n = (v) => Math.round(v * 1000) / 1000;
+    const arg = { x: Math.round(b.x + dx / d * l), y: Math.round(min(H - 2, b.y + dy / d * l)), a: n(d > 12 ? atan2(dx, dy / P.SIN_E) : c.state ? c.state.yaw : 0.8), w: t < 0.15 ? 0.1 : 0.05, f: n(0.19 + l / 1250), h: Math.round(16 + 0.17 * l + 14 * p), p: n(p) };
+    aim = null;
+    lastFlyAt = clock;
+    landing = { at: clock + arg.w + arg.f, p };
+    prowling(me, 'strike', arg);
+    tellAct('strike', arg);
+    return true;
+  }
+  function prowling(slot, name, raw) {
+    const m = cats[slot].motion;
+    if (dangle || cats[slot].cover) return;
+    if (name === 'aim') {
+      if (raw) { theirAim = clock + 20; m.aim(quarry(slot)); } else m.aim(null);
+      return;
+    }
+    if (!raw || typeof raw !== 'object') return;
+    const z = { x1: fin(raw.x, -200, W + 200, m.body.x), y1: fin(raw.y, -200, H, m.body.y), yaw: fin(raw.a, -4, 4), wait: fin(raw.w, 0.03, 0.2, 0.05), fly: fin(raw.f, 0.15, 0.6, 0.3), apex: fin(raw.h, 5, 120, 30) };
+    const p = fin(raw.p, 0, 1);
+    m.pounce(z);
+    setTimeout(() => noise(slot, 'jump', { gain: 0.5 + 0.4 * p }), z.wait * 1000);
+    setTimeout(() => {
+      if (m.act !== 'leap') return;
+      noise(slot, p > 0.6 ? 'thud' : 'pat', { gain: 0.5 + 0.4 * p });
+      dust(slot, 3 + Math.round(5 * p));
+      if (p > 0.8) puffs.ring(z.x1 + 40 * Math.sin(z.yaw), z.y1 + 6);
+    }, (z.wait + z.fly) * 1000);
+  }
+  function pounced(slot, p) {
+    const c = cats[slot];
+    const m = c.motion;
+    const o = cats[1 - slot].motion.body;
+    const d = hypot(m.body.x - o.x, m.body.y - o.y) || 1;
+    const x = (m.body.x - o.x) / d;
+    const y = (m.body.y - o.y) / d;
+    if (m.asleep) m.start('wake');
+    if (p > 0.7 && !/fly|dizzy|plop|leap/.test(m.act || '') && !c.cover) m.start('plop', { vx: x * 420, vz: y * 420 });
+    else m.bump(x * (160 + 320 * p), y * 120, 0.5 + 0.5 * p);
+    strokes((m.body.x + o.x) / 2, (m.body.y + o.y) / 2 - 42 * c.size, 7 + Math.round(4 * p), max(0.5, c.size));
+    noise(slot, 'clap');
+    if (p > 0.35) say(slot === me ? $('mine') : $('say'), slot, '！', 0.7);
+  }
+  function stepAim(dt) {
+    for (const i of [0, 1]) if (cats[i].motion.act === 'aim') {
+      const on = i === me ? !!aim : peer && clock < theirAim;
+      cats[i].motion.aim(on ? quarry(i) : null);
+      if (on) noise(i, 'rustle', { every: 0.42, gain: 0.22 * min(1, cats[i].size) });
+    }
+    if (aim) {
+      aim.t += dt;
+      if (cats[me].motion.act !== 'aim' || wish.open || gone || paintSession || set.mode === 'work' || aim.t > 6) giveUp();
+      else if (clock > aim.told) { aim.told = clock + 5; tellAct('aim', 1); }
+    }
+    if (landing && clock >= landing.at) {
+      const { p } = landing;
+      const a = cats[me].motion;
+      const b = cats[you()].motion.body;
+      landing = null;
+      if (a.act !== 'leap') return;
+      const o = world.state.yarn;
+      if (o && !o.gone && hypot(o.x - a.body.x, o.y - a.body.y) < 130) ask({ t: 'kick', ...swing() });
+      else if (present() && set.mode !== 'work' && !cats[you()].cover && hypot(b.x - a.body.x, (b.y - a.body.y) * 1.5) < 128) {
+        pounced(you(), 0.22 + 0.78 * p);
+        if (peer) net.send(peerAble >= 2 ? { t: 'touch', how: 'pounce', p: Math.round((0.22 + 0.78 * p) * 100) / 100 } : { t: 'touch', how: 'punch' });
+      }
+    }
+  }
+
   const pushes = [0, 0];
   const effort = [0, 0];
   const shift = window.CatPush.create();
@@ -850,7 +1027,7 @@
   const free = (slot) => {
     const w = world.state;
     const c = cats[slot];
-    return !(hand || dangle || hold || gone || wish.open || c.cover || c.holds === true || w.rope && w.rope.hold[slot] >= 0 || /fly|dizzy|plop|nuzzle/.test(c.motion.act || ''));
+    return !(hand || dangle || hold || gone || wish.open || c.cover || c.holds === true || slot === me && aim || match() || w.rope && w.rope.hold[slot] >= 0 || /fly|dizzy|plop|nuzzle|leap|aim/.test(c.motion.act || ''));
   };
   function letUp() {
     press = pulls = null;
@@ -916,6 +1093,7 @@
     off('rope', !reachable() || !!(w.rope && (w.rope.hold[0] >= 0 || w.rope.hold[1] >= 0)));
     off('paper', !!(w.ball && !w.ball.read && !w.ball.gone));
     off('blanket', !!cats[you()].cover);
+    off('yarn', !reachable() || !!w.yarn || peer && peerAble < 2);
     closeMenu();
     hush($('say'));
     hush($('mine'));
@@ -1013,7 +1191,7 @@
   }
   $('where').onclick = (e) => { const b = e.target.closest('button'); if (b) { closeMenu(); live(b.dataset.where); } };
 
-  const tellState = () => net.send({ t: 'state', s: myState, m: gone ? 'away' : set.mode, w: set.where, z: myGirth() });
+  const tellState = () => net.send({ t: 'state', s: myState, m: gone ? 'away' : set.mode, w: set.where, z: myGirth(), v: ABLE });
   const thereAs = () => ({ corner: '你在那边只待在右下角', fixed: '你在那边被固定着', follow: '你在那边跟着鼠标' })[keptAs || 'follow'];
   function keptNow(how) {
     const was = keptAs;
@@ -1103,6 +1281,14 @@
 
   let told = '';
   let toldTill = 0;
+  function diagnosis() {
+    const s = net.state;
+    if (!s) return '';
+    const route = { direct: '直连', near: '局域网直连', tail: 'Tailscale', side: '虚拟局域网', relay: '中继' }[s.road];
+    const phase = s.up ? '已连接' : s.online === false ? '服务不可达，正在重试' : s.dialing ? '正在连接' : '等待对方';
+    const timing = s.up && route && Number.isFinite(s.ms) ? ` · ${s.ms} ms` : '';
+    return [`双猫 0.4.2 · ${MAC ? 'macOS' : 'Windows'}`, phase, `路径  ${s.up ? route || '检测中' : '—'}${timing}`, `纸条  ${net.pending || 0} 条待发送或确认`].join('\n');
+  }
   function showPair(news) {
     if (news !== undefined) { told = news; toldTill = performance.now() + 6000; }
     const why = performance.now() < toldTill ? told : '';
@@ -1117,6 +1303,8 @@
     $('copylink').hidden = net.app;
     $('line').textContent = net.line + (net.hint || '');
     $('line').hidden = !net.line;
+    $('connection').hidden = !net.state;
+    $('diagnosis').textContent = diagnosis();
     $('leave').hidden = !farCode;
     $('joinrow').hidden = !!farCode;
     $('pairstate').textContent = farCode ? (peer ? `已经和${ta()}连上了` : linked && !net.app ? '连上了，等对方打开' : `正在找 ${farCode}`) : peer ? `已经和${ta()}连上了` : met ? `配对过了，等${ta()}打开` : net.app ? '把码告诉对方，对方在哪里上网都能连' : '把码告诉对方，或填对方的码';
@@ -1162,6 +1350,14 @@
     setTimeout(() => { el.textContent = was; }, ok ? 1400 : 3200);
   };
   $('copycode').onclick = () => copy($('copycode'), $('code').textContent, $('code'));
+  $('copydiag').onclick = () => copy($('copydiag'), diagnosis(), $('diagnosis'));
+  $('licenses').ontoggle = async () => {
+    if (!$('licenses').open) return;
+    try {
+      const response = await window.fetch('src/upstream-license.txt');
+      if (response.ok) $('license-text').textContent = await response.text();
+    } catch {} // The bundled notice and license URL remain available offline.
+  };
   $('copylink').onclick = () => copy($('copylink'), net.link($('nets').value));
   $('renew').onclick = () => showPair(net.renew() ? '换好了，原来的码不能用了' : '你是从对方的链接进来的，要在对方那边换');
   let knocks = '';
@@ -1186,6 +1382,7 @@
     for (const q of f.move) q.checked = q.value === set.move;
     for (const q of f.where) q.checked = q.value === set.where;
     f.feedback.checked = set.feedback;
+    f.avoidTyping.checked = set.avoidTyping;
     f.volumeMeow.checked = set.volumeMeow;
     f.lag.value = -set.lag;
     f.sound.value = set.sound;
@@ -1234,10 +1431,14 @@
     else if (n === 'feedback') {
       set.feedback = f.feedback.checked;
       if (!set.feedback) {
+        giveUp();
         pointer.wheel.clear();
         clearTimeout(wheelTimer);
         wheelTimer = 0;
       }
+    } else if (n === 'avoidTyping') {
+      set.avoidTyping = f.avoidTyping.checked;
+      if (!set.avoidTyping) typing = false;
     } else if (n === 'volumeMeow') set.volumeMeow = f.volumeMeow.checked;
     else if (n === 'lag') set.lag = fin(-f.lag.value, 0.03, 0.18, set.lag);
     else if (n === 'sound') { set.sound = Sound.volume = fin(f.sound.value, 0, 1, set.sound); noise(me, 'meow', { every: 0.5 }); }
@@ -1290,7 +1491,9 @@
     }
     const now = whose === 'me' ? lookStore.get('me').base : lookStore.get('mate').base;
     for (const q of faces) q.el.setAttribute('aria-pressed', String(q.id === now));
-    $('lookhint').textContent = whose === 'mate' ? '离线伙伴的外观仅保存在本机' : peer ? `${ta()}在自己那边的「外观」页修改形象` : '10 种品种，更多颜色与体型请到「外观」页';
+    const catN = L.LIST.filter((q) => !L.dog(q.id)).length;
+    const dogN = L.LIST.length - catN;
+    $('lookhint').textContent = whose === 'mate' ? '离线伙伴的外观仅保存在本机' : peer ? `${ta()}在自己那边的「外观」页修改形象` : `${catN} 种猫 + ${dogN} 种犬可选，更多颜色与体型请到「外观」页`;
   }
   function drawFace() {
     const q = faces.find((z) => !z.done);
@@ -1325,8 +1528,19 @@
     setTimeout(() => noise(slot, 'meow'), 160);
   };
 
-  // --- 外观页：10 品种 + 自由配色/体型滑杆 + 本地预设 + 实时预览 ---
+  // --- 外观页：全部/猫咪/狗狗/我的预设 + 自由配色/体型滑杆 + 本地预设 + 实时预览 ---
+  let lookFilter = 'all';
+  const LOOK_FILTERS = ['all', 'cat', 'dog', 'mine'];
+  let lookPresetLooks = new Map();
+  // 缩略图只借用这一个独立渲染器和专用 custom-lookthumb 槽；SLOTS 里的五个手绘槽与联机同步都不参与。
+  const LOOK_THUMB_SLOT = 'custom-lookthumb';
+  const lookThumbs = {
+    scratch: null, renderer: null, mode: 'idle', instances: 0,
+    stage: null, stageCtx: null, cache: new Map(), queue: [],
+    generated: 0, failed: 0, failedHard: false, lastError: '',
+  };
   buildLookBreeds();
+  syncLookFilterUI();
   let previewGl = null;
   let previewR = null;
   let previewCanvas = null;
@@ -1337,13 +1551,199 @@
   function lookSide() { return lookWho === 'mate' && !peer ? 'mate' : 'me'; }
   function buildLookBreeds() {
     const wrap = $('look-breeds');
-    if (wrap.children.length) return;
+    if (!wrap || wrap.children.length) return;
     for (const q of L.LIST) {
       const b = document.createElement('button');
       b.type = 'button';
       b.dataset.breed = q.id;
-      b.textContent = q.name;
+      const kind = L.dog(q.id) ? 'dog' : 'cat';
+      b.dataset.kind = kind;
+      b.dataset.species = kind;
+      const thumb = document.createElement('canvas');
+      thumb.className = 'look-breed-thumb';
+      thumb.width = thumb.height = 96;
+      thumb.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('span');
+      label.className = 'look-breed-name';
+      label.textContent = q.name;
+      b.append(thumb, label);
       wrap.append(b);
+    }
+  }
+  function lookCounts() {
+    let cat = 0;
+    for (const q of L.LIST) if (!L.dog(q.id)) cat += 1;
+    return { cat, dog: L.LIST.length - cat, all: L.LIST.length };
+  }
+  function syncLookFilterUI() {
+    if (!$('look-breeds')) return;
+    const n = lookCounts();
+    const presets = lookStore.listPresets().length;
+    const wrap = $('look-breeds');
+    wrap.hidden = lookFilter === 'mine';
+    for (const b of wrap.querySelectorAll('button[data-breed]')) {
+      const dog = b.dataset.kind === 'dog';
+      b.hidden = lookFilter === 'mine' || (lookFilter === 'cat' && dog) || (lookFilter === 'dog' && !dog);
+    }
+    const titles = { all: `全部（${n.all} 种）`, cat: `猫咪（${n.cat} 种）`, dog: `狗狗（${n.dog} 种）`, mine: `我的预设（${presets} 个）` };
+    if ($('look-filters')) for (const b of $('look-filters').querySelectorAll('button[data-look-filter]')) {
+      const f = LOOK_FILTERS.includes(b.dataset.lookFilter) ? b.dataset.lookFilter : 'all';
+      b.setAttribute('aria-pressed', String(f === lookFilter));
+      b.title = titles[f];
+    }
+    if ($('look-presets')) $('look-presets').hidden = false;
+  }
+  function lookFilterSummary() {
+    const n = lookCounts();
+    if (lookFilter === 'cat') return `已筛选：猫咪（${n.cat} 种）`;
+    if (lookFilter === 'dog') return `已筛选：狗狗（${n.dog} 种）`;
+    if (lookFilter === 'mine') return `已筛选：我的预设（${lookStore.listPresets().length} 个，仅保存在本机）`;
+    return `显示全部 ${n.all} 种宠物（${n.cat} 种猫 + ${n.dog} 种犬）`;
+  }
+  function setLookFilter(next) {
+    if (!LOOK_FILTERS.includes(next)) return;
+    lookFilter = next;
+    syncLookFilterUI();
+    queueLookThumbs();
+    flashLookHint(lookFilterSummary());
+  }
+  function ensureLookThumbRenderer() {
+    if (lookThumbs.failedHard) return null;
+    if (lookThumbs.renderer) return lookThumbs.renderer;
+    try {
+      const scratch = document.createElement('canvas');
+      scratch.width = scratch.height = 128;
+      const stage = document.createElement('canvas');
+      stage.width = stage.height = 128;
+      const ctx = stage.getContext('2d');
+      const renderer = window.CatRender.create(scratch, 'mo');
+      if (!ctx || !renderer) throw new Error('缩略图画布不可用');
+      lookThumbs.scratch = scratch;
+      lookThumbs.stage = stage;
+      lookThumbs.stageCtx = ctx;
+      lookThumbs.renderer = renderer;
+      lookThumbs.instances = 1;
+      return renderer;
+    } catch (e) {
+      lookThumbs.failedHard = true;
+      lookThumbs.failed += 1;
+      lookThumbs.lastError = String(e && e.message || e);
+      for (const q of lookThumbs.queue.splice(0)) {
+        try { delete q.canvas.dataset.thumbQueued; q.canvas.dataset.thumbState = 'failed'; } catch {}
+      }
+      return null;
+    }
+  }
+  function paintCachedLookThumb(canvas, key) {
+    const img = lookThumbs.cache.get(key);
+    if (!img || !canvas) return false;
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return false;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      canvas.dataset.thumbKey = key;
+      canvas.dataset.thumbState = 'cache';
+      delete canvas.dataset.thumbQueued;
+      delete canvas.dataset.thumbFailed;
+      return true;
+    } catch { return false; }
+  }
+  function enqueueLookThumb(key, kind, id, look, canvas) {
+    if (!canvas || lookThumbs.failedHard) return;
+    if (canvas.dataset.thumbKey === key || canvas.dataset.thumbFailed === key || canvas.dataset.thumbQueued === key) return;
+    if (paintCachedLookThumb(canvas, key)) return;
+    canvas.dataset.thumbQueued = key;
+    lookThumbs.queue.push({ key, kind, id, look, canvas });
+  }
+  function queueLookThumbs() {
+    if (!$('tab-look') || $('tab-look').hidden || lookThumbs.failedHard) return;
+    if (lookFilter !== 'mine') {
+      for (const b of $('look-breeds').querySelectorAll('button[data-breed]')) {
+        if (b.hidden) continue;
+        const c = b.querySelector('canvas.look-breed-thumb');
+        if (c) enqueueLookThumb('breed:' + b.dataset.breed, 'breed', b.dataset.breed, null, c);
+      }
+    }
+    for (const row of $('look-presets').querySelectorAll('.look-preset-item[data-preset-id]')) {
+      const c = row.querySelector('canvas.look-preset-thumb');
+      const look = lookPresetLooks.get(row.dataset.presetId);
+      if (c && look) enqueueLookThumb('preset:' + row.dataset.presetId, 'preset', row.dataset.presetId, look, c);
+    }
+  }
+  function pumpLookThumbs() {
+    if (!$('tab-look') || $('tab-look').hidden || wish.open !== 'set' || $('settings').hidden || paintSession) return;
+    if (lookThumbs.failedHard) return;
+    let task = null;
+    while (lookThumbs.queue.length) {
+      const q = lookThumbs.queue.shift();
+      if (!q.canvas || !q.canvas.isConnected) { if (q.canvas) delete q.canvas.dataset.thumbQueued; continue; }
+      if (q.canvas.dataset.thumbQueued !== q.key) continue;
+      if (q.canvas.dataset.thumbKey === q.key || q.canvas.dataset.thumbFailed === q.key) { delete q.canvas.dataset.thumbQueued; continue; }
+      if (q.canvas.closest('[hidden]')) { delete q.canvas.dataset.thumbQueued; continue; }
+      if (paintCachedLookThumb(q.canvas, q.key)) continue;
+      delete q.canvas.dataset.thumbQueued;
+      task = q;
+      break;
+    }
+    if (!task) return;
+    const renderer = ensureLookThumbRenderer();
+    if (!renderer) {
+      if (lookThumbs.failedHard) {
+        task.canvas.dataset.thumbFailed = task.key;
+        task.canvas.dataset.thumbState = 'failed';
+      }
+      return;
+    }
+    try {
+      let coat, build;
+      if (task.kind === 'breed') {
+        coat = L.coat(task.id);
+        build = L.build(task.id);
+      } else {
+        const bare = { ...task.look };
+        // Bound texture uploads for the small preview only. Never modify the stored design.
+        if (bare.paint?.marks.length > 4096) bare.paint = { plain: bare.paint.plain, marks: [] };
+        L.install(LOOK_THUMB_SLOT, bare);
+        coat = L.coat(LOOK_THUMB_SLOT);
+        build = L.build(LOOK_THUMB_SLOT);
+      }
+      renderer.coat(coat);
+      const k2 = 1.02;
+      const shape = P.solve({ ...P.SIT, headYaw: 0.22, headRoll: -0.05 }, -0.5, build);
+      const usedGl = renderer.render(shape, k2, 0, 0, 2, 0.4);
+      lookThumbs.mode = usedGl ? 'webgl' : '2d';
+      const g = lookThumbs.stageCtx;
+      g.clearRect(0, 0, 128, 128);
+      g.drawImage(lookThumbs.scratch, 62 - VIEW.left * k2, 118 - VIEW.up * k2);
+      const copy = document.createElement('canvas');
+      copy.width = copy.height = 128;
+      copy.getContext('2d').drawImage(lookThumbs.stage, 0, 0);
+      lookThumbs.cache.set(task.key, copy);
+      lookThumbs.generated += 1;
+      const dst = task.canvas.getContext('2d');
+      dst.clearRect(0, 0, task.canvas.width, task.canvas.height);
+      dst.drawImage(copy, 0, 0, task.canvas.width, task.canvas.height);
+      task.canvas.dataset.thumbKey = task.key;
+      task.canvas.dataset.thumbState = usedGl ? 'webgl' : '2d';
+      delete task.canvas.dataset.thumbFailed;
+    } catch (e) {
+      lookThumbs.failed += 1;
+      lookThumbs.lastError = String(e && e.message || e);
+      task.canvas.dataset.thumbFailed = task.key;
+      task.canvas.dataset.thumbState = 'failed';
+    }
+  }
+  function refreshPresetActive() {
+    if (!$('look-presets')) return;
+    const cur = lookStore.get(lookSide());
+    for (const row of $('look-presets').querySelectorAll('.look-preset-item[data-preset-id]')) {
+      const look = lookPresetLooks.get(row.dataset.presetId);
+      const active = !!look && A.sameLook(look, cur);
+      row.classList.toggle('is-active', active);
+      row.dataset.active = String(active);
+      const btn = row.querySelector('.look-preset-apply');
+      if (btn) btn.setAttribute('aria-pressed', String(active));
     }
   }
   function flashLookHint(text) {
@@ -1354,26 +1754,59 @@
   }
   function renderLookPresets() {
     const wrap = $('look-presets');
-    wrap.replaceChildren(...lookStore.listPresets().map((p) => {
+    const list = lookStore.listPresets();
+    lookPresetLooks = new Map(list.map((p) => [p.id, p.look]));
+    const keep = new Set(list.map((p) => 'preset:' + p.id));
+    for (const key of Array.from(lookThumbs.cache.keys())) {
+      if (key.startsWith('preset:') && !keep.has(key)) lookThumbs.cache.delete(key);
+    }
+    if (!list.length) {
+      const empty = document.createElement('p');
+      empty.className = 'look-presets-empty';
+      empty.setAttribute('role', 'status');
+      empty.textContent = '还没有本地预设';
+      wrap.replaceChildren(empty);
+      syncLookFilterUI();
+      queueLookThumbs();
+      return;
+    }
+    const cur = lookStore.get(lookSide());
+    wrap.replaceChildren(...list.map((p) => {
       const row = document.createElement('div');
       row.className = 'look-preset-item';
       row.dataset.presetId = p.id;
+      const thumb = document.createElement('canvas');
+      thumb.className = 'look-preset-thumb';
+      thumb.width = thumb.height = 72;
+      thumb.setAttribute('aria-hidden', 'true');
       const label = document.createElement('span');
       label.className = 'look-preset-label';
       label.textContent = p.name;
       label.title = p.name;
+      if (p.look.paint?.marks.length > 4096) {
+        thumb.title = '简化预览，复用后显示完整手绘';
+        label.title += ' · ' + thumb.title;
+        label.textContent = '简图 · ' + p.name;
+      }
       const apply = document.createElement('button');
       apply.type = 'button';
       apply.className = 'look-preset-apply';
       apply.textContent = '复用';
+      apply.title = '套用本地预设「' + p.name + '」';
+      const active = A.sameLook(p.look, cur);
+      row.classList.toggle('is-active', active);
+      row.dataset.active = String(active);
+      apply.setAttribute('aria-pressed', String(active));
       const del = document.createElement('button');
       del.type = 'button';
       del.className = 'look-preset-del';
       del.textContent = '删除';
       del.setAttribute('aria-label', '删除预设 ' + p.name);
-      row.append(label, apply, del);
+      row.append(thumb, label, apply, del);
       return row;
     }));
+    syncLookFilterUI();
+    queueLookThumbs();
   }
   let previewDirty = true;
   function drawLookPreview() {
@@ -1402,13 +1835,14 @@
     if (peer && lookWho === 'mate') lookWho = 'me';
     const side = lookSide();
     const cur = lookStore.get(side);
+    refreshPresetActive();
     for (const b of $('look-who').querySelectorAll('button[data-look-who]')) {
       b.setAttribute('aria-pressed', String(b.dataset.lookWho === side));
       if (b.dataset.lookWho === 'mate') b.disabled = !!peer;
     }
     $('look-target-hint').textContent = peer
       ? side === 'me' ? '已联机：你的修改实时同步给 TA；对方外观由 TA 自己设置' : '已联机，不能修改对方外观'
-      : side === 'mate' ? '正在编辑离线伙伴外观（仅保存在本机）' : '正在编辑我的猫外观（联机后自动同步给对方）';
+      : side === 'mate' ? '正在编辑离线伙伴外观（仅保存在本机）' : '正在编辑我的形象外观（联机后自动同步给对方）';
     for (const b of $('look-breeds').querySelectorAll('button[data-breed]')) b.setAttribute('aria-pressed', String(b.dataset.breed === cur.base));
     // 恢复标准款只针对还留着旧显式 seed 的奶牛/三花：其它情况本来就已经是标准款。
     $('look-standard').hidden = !(A.hasPatternSeed(cur.base) && A.isSeedInt(cur.seed));
@@ -1423,7 +1857,10 @@
       $('look-' + k + '-val').textContent = Math.round(cur[k] * 100) + '%';
     }
     $('look-hint').textContent = lookHintText || '预设保存在本机；手绘花色点「保存」后才发给对方，不发送指针信息。';
-    if (!$('tab-look').hidden) { try { drawLookPreview(); } catch (e) { console.error(e); } }
+    if (!$('tab-look').hidden) {
+      queueLookThumbs();
+      try { drawLookPreview(); } catch (e) { console.error(e); }
+    }
   }
   function commitLookControl() {
     lookStore.commit();
@@ -1465,6 +1902,7 @@
     try { if (press) letUp(); } catch {}
     try { letGo(true); } catch {}
     try { endHand(); } catch {}
+    try { giveUp(); } catch {}
     document.body.classList.add('paint-editing');
     // 编辑期间不隐藏系统光标；桌面下整窗变为实心可点，并把键盘焦点切过来好让 Esc/撤销生效。
     if (cursorCtl) cursorCtl.sync();
@@ -1521,6 +1959,12 @@
       Sound.play('tick');
       syncLookEditor();
       showLooks();
+      return;
+    }
+    if (b.dataset.lookFilter) {
+      if (!LOOK_FILTERS.includes(b.dataset.lookFilter)) return;
+      Sound.play('tick');
+      setLookFilter(b.dataset.lookFilter);
       return;
     }
     if (b.dataset.breed && A.isBreedId(b.dataset.breed, L)) {
@@ -1661,18 +2105,24 @@
     if (t.kind === 'paper' && !$('letter').hidden) $('letter').hidden = true;
     ask({ t: 'poke', kind: t.kind });
   }
+  // A long muzzle can project beyond the usual hit box. Only extend the hit near the visible snout.
+  function muzzleDistance(c, p, more = 0) {
+    if (!c.state || !c.look.build.earHang) return Infinity;
+    return hypot(p.x - c.mouth[0], p.y - c.mouth[1]) /
+      (c.size * SCALE * (c.look.build.snout[2] + 2) + more);
+  }
   const on = (slot, p, more = 0) => {
     const c = cats[slot];
     const b = c.motion.body;
     const s = max(0.3, c.size);
-    return abs(p.x - b.x) < 58 * s + more && p.y > b.y - 125 * s - more && p.y < b.y + 16 * s;
+    return (abs(p.x - b.x) < 58 * s + more && p.y > b.y - 125 * s - more && p.y < b.y + 16 * s) || muzzleDistance(c, p, more) < 1;
   };
   const onCat = (p) => on(you(), p);
   const nearMine = (p) => {
     const c = cats[me];
     const b = c.motion.body;
     const s = max(0.35, c.size);
-    return hypot((p.x - b.x) / (50 * s), (p.y - b.y + 54 * s) / (70 * s));
+    return min(hypot((p.x - b.x) / (50 * s), (p.y - b.y + 54 * s) / (70 * s)), muzzleDistance(c, p));
   };
   const back = { on: false, rest: 0, still: 0, x: 0, y: 0, px: 0, py: 0, off: 0 };
   function comeBack(dt) {
@@ -1748,6 +2198,10 @@
     const p = track(e);
     const ui = e.target.closest && e.target.closest('.float, .bar, #letter');
     if (!ui) { closeMenu(); closeLetter(); }
+    if (e.button === 1) {
+      if (!ui) { e.preventDefault(); if (!aim && lieInWait()) aim.here = true; }
+      return;
+    }
     if (ui || e.button !== 0) return;
     const t = under(p);
     if (!t && onCat(p) && set.mode !== 'work' && !cats[you()].cover && !dangle && !(world.state.rope && world.state.rope.tug)) {
@@ -1778,6 +2232,7 @@
     document.body.classList.add('holding');
   }, true);
   function tap(p, here = false, source = 'dom') {
+    if (aim) giveUp();
     const now = performance.now();
     if (!pointer.clicks.accept(source, now)) return;
     letUp();
@@ -1786,6 +2241,7 @@
     const b = o.motion.body;
     const onIt = set.mode !== 'work' && hypot(p.x - b.x, p.y - b.y + 45 * o.size) < 90 * o.size;
     if (set.feedback) doAct('swat', pointer.clicks.nextPaw(now));
+    if (w.yarn) { ask({ t: 'kick', ...swing() }); return; }
     if (set.feedback && onIt && cats[me].size > 0.8 && !(w.rope && w.rope.tug)) {
       cats[you()].motion.bump((b.x >= p.x ? 1 : -1) * 160, 0, 0.5);
       if (peer && set.where === 'follow') net.send({ t: 'touch', how: 'punch' });
@@ -1812,6 +2268,10 @@
   for (const n of ['pointerup', 'pointercancel', 'blur']) {
     addEventListener(n, (e) => {
       if (paintSession) return;
+      if (aim && (n !== 'pointerup' || e.button === 1)) {
+        if (n === 'pointerup') letFly(); else giveUp();
+        return;
+      }
       if (press && press.here && (n !== 'pointerup' || e.button === 0)) letUp();
       letGo();
       endHand();
@@ -1824,6 +2284,7 @@
   }, { passive: true });
   addEventListener('contextmenu', (e) => {
     if (paintSession) return; // 编辑器 root 自己 preventDefault；不弹猫菜单
+    if (aim) giveUp();
     const p = toStage(e.clientX, e.clientY);
     if (e.target.closest('input, textarea') || e.target.closest('#settings, #letter')) return;
     e.preventDefault();
@@ -1842,7 +2303,7 @@
   let wheelAt = 0;
   let wheelTimer = 0, volumeAt = -Infinity;
   function emitWheel(px) {
-    if (!set.feedback || gone || paintSession) return;
+    if (!set.feedback || gone || paintSession || aim) return;
     const q = clamp(px, -300, 300);
     if (!q) return;
     cats[me].motion.scroll(q);
@@ -1852,7 +2313,7 @@
     }
   }
   function pumpWheel(at = performance.now()) {
-    if (!set.feedback || gone || paintSession) {
+    if (!set.feedback || gone || paintSession || aim) {
       pointer.wheel.clear();
       if (wheelTimer) { clearTimeout(wheelTimer); wheelTimer = 0; }
       return;
@@ -1867,13 +2328,14 @@
     }
   }
   function queueWheel(px) {
-    if (!set.feedback || gone || paintSession) return;
+    if (!set.feedback || gone || paintSession || aim) return;
     const out = pointer.wheel.push(px, performance.now());
     if (out !== null) emitWheel(out);
     if (pointer.wheel.pending() && !wheelTimer) wheelTimer = setTimeout(() => { wheelTimer = 0; pumpWheel(performance.now()); }, 30);
   }
   function middleFeedback() {
     if (!set.feedback || gone || typing || wish.open === 'set' || hold || hand || dangle || press || nuzzleOn > clock) return;
+    if (aim || clock - lastFlyAt < 0.3) return;
     if (!pointer.middle.accept(performance.now())) return;
     closeMenu();
     closeLetter();
@@ -1899,7 +2361,7 @@
     if (paintSession) return; // Esc / 快捷键归编辑器处理
     lastInput = performance.now();
     if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Escape') { closeMenu(); closeLetter(); }
+    if (e.key === 'Escape') { giveUp(); closeMenu(); closeLetter(); }
     else if (e.target.matches('.note textarea') && e.key.length === 1) typing = true;
   });
 
@@ -1990,6 +2452,7 @@
   let leaving = 0;
   function setMode(m) {
     if (!MODES.has(m)) return;
+    giveUp();
     clearTimeout(leaving);
     resetFree();
     set.mode = m;
@@ -2017,6 +2480,15 @@
     }
     const native = Pointer.parseNative(m);
     if (native && native.type === 'volume') { volumeChanged(); return; }
+    if (m === 'b1') {
+      if (!set.feedback) return;
+      lastInput = performance.now();
+      if (wish.open !== 'set') closeMenu();
+      closeLetter();
+      if (!aim) { if (!lieInWait()) middleFeedback(); else aim.here = false; }
+      return;
+    }
+    if (m === 'u1') { letFly(); return; }
     if (native && native.type === 'middle') { middleFeedback(); return; }
     const [x] = m.slice(1).split(' ').map(Number);
     const p = input[me];
@@ -2033,6 +2505,7 @@
       resetFree();
       gone = m === 'hide';
       if (gone) {
+        giveUp();
         closeMenu();
         if (hold && hold.asked) ask({ t: 'release', vx: 0, vy: 0 });
         letGo(true);
@@ -2050,7 +2523,7 @@
         sense();
       }
       if (cursorCtl) cursorCtl.sync();
-    } else if (m === 'k') { lastInput = performance.now(); if (!wish.open) { typing = true; typedAt = lastInput; } }
+    } else if (m === 'k') { lastInput = performance.now(); if (set.avoidTyping && !wish.open) { typing = true; typedAt = lastInput; } }
     else if (m[0] === 'c') {
       const [cx, cy] = m.slice(1).split(' ').map(Number);
       if (Number.isFinite(cx) && Number.isFinite(cy)) {
@@ -2069,7 +2542,7 @@
       if (wish.open !== 'set') closeMenu();
       closeLetter();
       if (native.type === 'left') tap(p, false, 'native');
-      else if (set.feedback) doAct('swat', -1);
+      else if (native.type === 'right') { if (aim) giveUp(); if (set.feedback) doAct('swat', -1); }
     } else if (m === 'u0') {
       if (press && !press.here) letUp();
     } else if (m[0] === 'f') {
@@ -2080,7 +2553,8 @@
   if (DESK) {
     document.body.classList.add('desk');
     $('quit').hidden = $('moderow').hidden = $('screenrow').hidden = false;
-    $('modehint').hidden = MAC;
+    $('modehint').hidden = $('typingrow').hidden = false;
+    if (MAC) $('modehint').textContent = '连按三次右 Option 切换模式';
     $('quit').onclick = () => desk('quit');
     const page = new window.__TAURI__.core.Channel();
     page.onmessage = hear;
@@ -2227,7 +2701,7 @@
     other.motion.tune.watch = peer && set.where !== 'follow' && !away() && !inGame(you()) ? { x: input[you()].x - hd.x, y: input[you()].y - (hd.y - 60 * other.size) } : null;
     other.motion.tune.lag = peer ? clamp(0.07 - trip.rtt * 0.00018, 0.035, 0.07) : 0.07;
     mine.motion.tune.watch = null;
-    const taken = nuzzleOn > clock || hand || wish.open && wish.who === me;
+    const taken = nuzzleOn > clock || hand || aim || wish.open && wish.who === me;
     mine.motion.lead(null);
     if (post) {
       const S = mine.motion.tune.scale;
@@ -2275,7 +2749,7 @@
       other.motion.moveTo(q.gx, q.gy);
       other.motion.lead(q);
     } else if (nuzzleOn > clock || dangle || other.cover) {
-    } else if (inGame(you()) && present() && (w.rope || w.ball && (w.ball.hold === you() || w.ball.joined[me]))) {
+    } else if (inGame(you()) && present() && (w.rope || w.yarn || w.ball && (w.ball.hold === you() || w.ball.joined[me]))) {
       other.motion.moveTo(input[you()].x, input[you()].y);
       other.motion.tune.sleepAfter = 1e9;
     } else if (fetch) {
@@ -2403,7 +2877,7 @@
         if (rolls[0] !== rolls[1] && clock > movedOn && (by.x * nx + by.y * ny) * (rolls[0] ? 1 : -1) > 60) {
           movedOn = clock + 6;
           if (cats[i].motion.asleep) cats[i].motion.start('wake');
-          say(i === me ? $('mine') : $('say'), i, '诶诶诶', 1);
+          say(i === me ? $('mine') : $('say'), i, isDog(i) ? '汪？' : '诶诶诶', 1);
           noise(i, 'mew', { gain: 0.5 });
         }
       } else if (hit > 450 && clock > calmTill) {
@@ -2469,10 +2943,6 @@
     const hidden = (!DESK || set.mode === 'work') && c === cats[me] && typing && !hold;
     c.box.style.opacity = hidden ? 0 : 1;
     const fat = c.look.heavy === 1;
-    c.motion.tune.heavy = c.look.heavy || 0;
-    c.motion.tune.dog = false;
-    c.motion.tune.face = false;
-    c.motion.tune.stride = c.look.build.stride || 1;
     const shape = P.solve(s.pose, s.yaw, c.look.build);
     listen(c, i, dt);
     c.round = [];
@@ -2534,6 +3004,25 @@
     if (net.send({ t: 'p', x, y, vx: v.vx, vy: v.vy, b, d, ...stamp() }) !== false) Object.assign(sentAt, { x, y, cat: b, d, rest: fresh ? 0 : sentAt.rest + 1 });
   }
 
+  const sizes = () => cats.map((c) => (c.motion.act === 'fly' || c.cover ? 0 : max(0.8, c.size)));
+  function drawYarn(dt, g) {
+    const w = world.state;
+    if (!w.yarn) { shownYarn = null; return; }
+    const o = host || w.yarn.gone || w.yarn.goal >= 0 || !world.ahead.yarn ? w.yarn : world.ahead.yarn;
+    if (!shownYarn || shownYarn.id !== o.id) shownYarn = { id: o.id, x: o.x, y: o.y, z: o.z, look: T.yarn() };
+    const q = shownYarn;
+    if (abs(o.z - q.z) > 260 || hypot(o.x - q.x, o.y - q.y) > 420) Object.assign(q, { look: T.yarn(), x: o.x, y: o.y, z: o.z });
+    const e = host ? 1 : 1 - exp(-dt / 0.028);
+    const on = host ? 0 : 0.028;
+    q.x += (o.x + o.vx * on - q.x) * e;
+    q.y += (o.y + o.vy * on - q.y) * e;
+    q.z += (o.z - q.z) * e;
+    q.look.update(dt, q.x, q.y, q.z);
+    if (!o.gone) q.look.floor(under2d, q.x, q.y, q.z);
+    const behind = q.z < 60 && cats.some((c) => c.motion.body.y > q.y + 26 && abs(c.motion.body.x - q.x) < 80 * c.size && c.motion.body.y - q.y < 130);
+    q.look.draw(behind ? under2d : g, q.x, q.y, q.z);
+  }
+
   function frame(dt) {
     clock += dt;
     pumpWheel(performance.now());
@@ -2555,7 +3044,7 @@
     if (host) {
       if (botOn()) {
         const b = cats[you()].cover;
-        if (!b) peerState = bot.update(dt, world.state, rope ? [rope.end(0), rope.end(1)] : [{ x: 0, y: 0 }, { x: 0, y: 0 }], cats.map((c) => c.motion.body));
+        if (!b) peerState = bot.update(dt, { ...world.state, field: world.field }, rope ? [rope.end(0), rope.end(1)] : [{ x: 0, y: 0 }, { x: 0, y: 0 }], cats.map((c) => c.motion.body));
         input[you()].x = bot.p.x;
         input[you()].y = bot.p.y;
         if (b && b.t > 7) { uncover(you()); bot.wake(); setTimeout(() => cats[you()].motion.start('purr'), 900); }
@@ -2568,13 +3057,13 @@
       f.r = min(v.r, o.r);
       f.top = max(v.top, o.top);
       f.sky = min(v.top, o.top);
-      world.step(dt, input, cats.map((c) => c.motion.body), [me === 0 || present(), me === 1 || present()]);
+      world.step(dt, input, cats.map((c) => c.motion.body), [me === 0 || present(), me === 1 || present()], sizes());
       if (world.state.rope && rope && ropeId === world.state.rope.id && !world.state.rope.gone && world.state.rope.hold[0] < 0 && world.state.rope.hold[1] < 0 && rope.out(f.l, f.r)) world.request(me, { t: 'lost', id: ropeId }, false);
-    }
+    } else if (peer) world.ahead.step(performance.now() / 1000, dt, cats.map((c) => c.motion.body), [true, true], sizes(), guess);
     const w = world.state;
     const now = performance.now();
     if (peer) {
-      const any = !!(w.rope || w.ball);
+      const any = !!(w.rope || w.ball || w.yarn);
       if (any) sentEmpty = 0;
       if (host && now - lastSent > (any ? 13 : 60) && sentEmpty < 4) {
         lastSent = now;
@@ -2583,10 +3072,11 @@
       }
     }
     if (hold && hold.kind === 'rope' && hold.asked && !w.rope) letGo(true);
+    if (match() && !w.yarn.joined[me] && w.yarn.z < 120 && clock > joinAt && hypot(input[me].x - w.yarn.x, input[me].y - w.yarn.y) < 120) { joinAt = clock + 0.4; ask({ t: 'join', kind: 'yarn' }); }
 
     const d = devicePixelRatio || 1;
     const g = over;
-    const full = !!(w.rope || w.ball || fetch || rope || cloths.length || puffs.any || dangle || gauge > 0.01 || cats.some((c) => c.air > 0.5 || c.motion.act));
+    const full = !!(w.rope || w.ball || w.yarn || goalShow > 0.01 || fetch || rope || cloths.length || puffs.any || dangle || gauge > 0.01 || cats.some((c) => c.air > 0.5 || c.motion.act));
     if (full !== shown) { shown = full; $('over').hidden = $('under').hidden = !full; }
     if (full) for (const c of [over, under2d]) {
       c.setTransform(1, 0, 0, 1, 0, 0);
@@ -2594,6 +3084,8 @@
       c.setTransform(k * d, 0, 0, k * d, ox * d, oy * d);
     }
     puffs.floor(under2d, dt);
+    goalShow += ((match() ? 1 : 0) - goalShow) * (1 - exp(-dt / 0.2));
+    if (goalShow > 0.01) T.rink(under2d, world.field, goalShow);
     const pulling = w.rope && w.rope.tug;
     if (pulling) lastTug = w.rope;
     gauge += ((pulling ? 1 : 0) - gauge) * (1 - exp(-dt / (pulling ? 0.12 : 0.25)));
@@ -2603,6 +3095,7 @@
     touching(dt);
     comeBack(dt);
     stepPush(dt);
+    stepAim(dt);
     steer(dt);
     stepHand(dt);
     for (const c of cats) drawCat(c, dt);
@@ -2635,6 +3128,9 @@
       const m = cats[you()].mouth;
       T.paper(g, fetch.got ? m[0] : fetch.x, fetch.got ? m[1] : fetch.y, 0, 1, max(0.05, fetch.k * 0.8));
     } else shownBall = null;
+    drawYarn(dt, g);
+    for (const i of [0, 1]) pop[i] = max(0, pop[i] - dt / 0.6);
+    if (goalShow > 0.01) T.goals(g, world.field, goalShow, dt, w.score || [0, 0], clock, pop);
 
     drape(dt, g);
     puffs.draw(g, dt);
@@ -2678,6 +3174,7 @@
     const pw = panel.size.w / 2;
     panel.update(dt, min(max(mx, pw + 16), innerWidth - pw - 16), min(max(my + (up ? -38 - ph : 38 + ph), ph + 14), innerHeight - ph - BAR - 12));
     if (wish.open === 'set' && !$('tab-cat').hidden) drawFace();
+    if (wish.open === 'set' && !$('tab-look').hidden) pumpLookThumbs();
     if (!paintSession && wish.open === 'set' && !$('tab-look').hidden) { try { drawLookPreview(); } catch {} }
     if (strip.open || strip.look.k > 0.01) strip.update(dt, mx, my + (up ? -72 : 72));
     const tug = w.rope && w.rope.tug ? w.rope : null;
@@ -2707,7 +3204,7 @@
   let hintAt = 2;
   let hints = 0;
   let greeted = false;
-  const test = window.duo = { pushes, shift, pointer, cursor: () => cursorCtl, middleFeedback, wheel: queueWheel, flushWheel: pumpWheel, setMove, volumeChanged, get post() { return post; }, frame, world, cats, input, paused: false, get me() { return me; }, get host() { return host; }, get peer() { return peer; }, get rope() { return rope; }, get hold() { return hold; }, openMenu, openPlace, openSettings, dress, get bot() { return bot; }, get dangle() { return dangle; }, net, cloths, trip, far, sync, get led() { return led; }, live, get kept() { return keptAs; }, get peerState() { return [peerState, peerMode]; }, picks, set, hear, wish, get petting() { return petting; }, get level() { return level; }, receiveNet: (m) => onNet(m), appearance: { store: lookStore, sync: lookSync, get peerLook() { return peerLook ? { ...peerLook } : null; }, get target() { return lookSide(); }, get slot() { return lookSide() === 'me' ? 'custom-me' : 'custom-mate'; } }, paint: { get isOpen() { return !!paintSession; }, get side() { return paintSession ? paintSession.side : null; }, open: openPaintEditor } };
+  const test = window.duo = { pushes, shift, pointer, cursor: () => cursorCtl, middleFeedback, lieInWait, letFly, giveUp, pounced, prowling, get aim() { return aim; }, get landing() { return landing; }, ask, request, wheel: queueWheel, flushWheel: pumpWheel, setMove, volumeChanged, get post() { return post; }, frame, world, cats, input, paused: false, get me() { return me; }, get host() { return host; }, get peer() { return peer; }, get rope() { return rope; }, get hold() { return hold; }, openMenu, openPlace, openSettings, dress, get bot() { return bot; }, get dangle() { return dangle; }, net, cloths, trip, far, sync, get led() { return led; }, live, get kept() { return keptAs; }, get peerState() { return [peerState, peerMode]; }, picks, set, hear, wish, get petting() { return petting; }, get level() { return level; }, receiveNet: (m) => onNet(m), appearance: { store: lookStore, sync: lookSync, get peerLook() { return peerLook ? { ...peerLook } : null; }, get target() { return lookSide(); }, get slot() { return lookSide() === 'me' ? 'custom-me' : 'custom-mate'; }, get filter() { return lookFilter; }, get thumbs() { return { instance: lookThumbs.instances, mode: lookThumbs.mode, generated: lookThumbs.generated, pending: lookThumbs.queue.length, failed: lookThumbs.failed, cached: lookThumbs.cache.size, error: lookThumbs.lastError }; } }, paint: { get isOpen() { return !!paintSession; }, get side() { return paintSession ? paintSession.side : null; }, open: openPaintEditor } };
   function loop(now) {
     requestAnimationFrame(loop);
     const gap = now - last;

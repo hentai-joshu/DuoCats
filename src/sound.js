@@ -109,6 +109,34 @@
       return (sin(TAU * p) + 0.18 * sin(TAU * p * 2)) * A(t);
     });
   };
+  // Original procedural dog voices: pitched glottal harmonics + grit through three moving
+  // formants for short barks, and a vibrato harmonic tone through a nasal bandpass for whines.
+  // They live directly in BANK (not CALLS), so no external audio files are requested.
+  const dogBark = (seed, variant = 0) => {
+    const r = rng(seed);
+    const f1 = svf(), f2 = svf(), f3 = svf();
+    const F = curve([[0, 540 + variant * 35], [0.018, 470 + variant * 25], [0.07, 310 + variant * 20], [0.24, 180]]);
+    let p = 0, grit = 0;
+    return make(0.24, (t) => {
+      p += F(t) * (1 + 0.025 * sin(TAU * 57 * t)) / SR;
+      grit += ((r() * 2 - 1) - grit) * 0.34;
+      const buzz = sin(TAU * p) + 0.6 * sin(TAU * p * 2) + 0.34 * sin(TAU * p * 3) + 0.18 * sin(TAU * p * 4);
+      const exc = buzz * (t < 0.035 ? 1 : 0.42) + grit * 1.7;
+      const env = bell(t, 0, 0.007, 0.07, 0.238);
+      return (f1.run(exc, 700 + variant * 80, 2.2).bp * 1.25 + f2.run(exc, 1320 + variant * 120, 2.6).bp * 0.85 + f3.run(exc, 2550, 2.0).bp * 0.4) * env * 2.4;
+    });
+  };
+  const dogWhine = (seed, variant = 0) => {
+    const s = svf();
+    const F = curve([[0, 430 + variant * 25], [0.09, 680 + variant * 40], [0.25, 780 + variant * 45], [0.43, 700], [0.68, 500 - variant * 20]]);
+    let p = 0;
+    return make(0.7, (t) => {
+      p += F(t) * (1 + 0.028 * sin(TAU * (6.8 + variant * 0.7) * t)) / SR;
+      const env = bell(t, 0, 0.075, 0.44, 0.695) ** 1.2;
+      const tone = sin(TAU * p) + 0.4 * sin(TAU * p * 2) + 0.18 * sin(TAU * p * 3);
+      return s.run(tone, 1080 + 170 * sin(TAU * 2.8 * t) + variant * 90, 0.95).bp * env;
+    });
+  };
 
   const BANK = {
     yawn: [0.3, () => breathy(1.2, 16, (t) => 700 + 900 * sin(PI * min(1, t / 1.1)), (t) => bell(t, 0, 0.4, 0.65, 1.2) ** 1.3, 1.1)],
@@ -170,6 +198,8 @@
     tick: [0.16, () => knock(0.03, 900, 700, 0.006, 0.5, 79)],
     napping: [0.2, () => nap(0)],
     snoring: [0.26, () => nap(1)],
+    bark: [0.78, () => dogBark(301, 0), () => dogBark(307, 1), () => dogBark(313, 2)],
+    whine: [0.62, () => dogWhine(401, 0), () => dogWhine(409, 1)],
   };
 
   function finish(q, loud, round = false) {

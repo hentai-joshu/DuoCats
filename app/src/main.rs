@@ -5,6 +5,7 @@
 mod desk;
 #[cfg(windows)]
 mod desk;
+mod habit;
 mod net;
 mod way;
 
@@ -73,7 +74,10 @@ fn main() {
     if !aside && !separate && desk::already_running() {
         return;
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(desk::mend);
+    builder
         .manage::<Shared>(Mutex::new(None))
         .invoke_handler(tauri::generate_handler![go, say, desk::desk, desk::feel, desk::mode, desk::focus, desk::tip, desk::roam, desk::cursor, desk::quit])
         .setup(move |app| {
@@ -129,6 +133,10 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("the window could not be opened")
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                desk::call();
+            }
             if let tauri::RunEvent::Exit = event {
                 tauri::async_runtime::block_on(async {
                     if let Some(n) = app.state::<Shared>().lock().await.take() {

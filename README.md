@@ -1,12 +1,26 @@
-# DuoCats · 个人版 0.3.4
+# DuoCats · 个人版 0.4.2
 
-基于 [Atong18/DuoCats v0.1.0](https://github.com/Atong18/DuoCats) 的独立社区版本，保留 MIT 许可与原作者署名。
+**[Windows x64 免安装版](https://github.com/hentai-joshu/DuoCats/releases/download/v0.4.2/DuoCats-Windows-x64.exe)** · **[Apple Silicon Mac 版](https://github.com/hentai-joshu/DuoCats/releases/download/v0.4.2/DuoCats-macOS-arm64.zip)** · [发布说明与校验值](https://github.com/hentai-joshu/DuoCats/releases/tag/v0.4.2)
 
-`main` 分支包含 v0.3.4 源码，增加了鼠标跟随模式、本地指针样式、十种猫咪外观和手绘花色。进入「设置 → 外观 → 绘制花色」即可编辑。保存后同步猫咪外观，指针样式和预设名称留在本机。
+先退出旧版。Windows 需要 WebView2 Runtime，下载后直接运行。Mac 解压后打开应用。Windows 程序未签名，Mac 采用本地签名且未经 Apple 公证，请核实下载来源和校验值。建议两端同时升级。
 
-本地绘制已取消 256 点限制，实际容量取决于存储和显存。要同步超过 256 点的手绘花色，两端都需要使用 v0.3.4。超过 10 万点时，对方只看到基础外观。此版本已在 Apple Silicon Mac 构建并完成本机双实例测试，尚未验证 Windows 真机互通。
+右键桌宠或打开菜单栏图标，进入「设置 → 配对」。将 12 位配对码私下发给对方，由对方输入并按界面提示确认。两端保持运行，可在连接诊断中查看直连或中继状态。
 
-## [下载已发布的 v0.2.0 双端客户端](https://github.com/hentai-joshu/DuoCats/releases/tag/v0.2.0)
+本版本仅供非商业使用。上游新增部分遵循 [PolyForm Noncommercial 1.0.0](src/upstream-license.txt)，原核心版保留 [MIT 许可](LICENSE)。
+
+Required Notice: Copyright (c) 2026-2027 AT SCIENCE LAB / Atong18 (DuoCats) — Noncommercial Use Only (https://github.com/Atong18/DuoCats).
+
+「设置 → 外观 → 狗狗」新增金毛、腊肠犬和比格犬。三种垂耳犬使用各自的身体、花色和耳朵参数。双方使用 0.4.2 才能看到相同的新品种和手绘。旧个人版收到不认识的品种会保留之前显示的外观。
+
+哈士奇和萨摩耶各自使用独立体型范围、耳形、口鼻和尾姿。原存档和联机字段保持兼容。旧犬类手绘可能因体型变化需要微调。
+
+从[个人版 v0.3.4](https://github.com/hentai-joshu/DuoCats/releases/tag/v0.3.4) 分支开发，选择性整合 [Atong18/DuoCats v0.2.0](https://github.com/Atong18/DuoCats/commit/a804744b2c7970449eee32ebdc72cb5e8c9653d6) 的功能。仅供非商业使用。未接入上游自动升级渠道。
+
+「设置 → 配对 → 连接诊断」显示连接路径、往返延迟和待发纸条数。复制诊断不会附带配对码。Mac 连按三次右 Option 可切换常驻、工作和隐藏模式，在「习惯」中可关闭工作模式下的打字避让。
+
+「设置 → 外观 → 绘制花色」可编辑宠物。保存后同步外观，指针样式和预设名称留在本机。超过 256 点的猫咪手绘要求双方都使用个人版 v0.3.4 或更高版本。超过 10 万点时只同步基础外观。新犬类和双人足球建议双方均使用个人版 v0.4.2。
+
+## [历史版本 v0.2.0 双端客户端](https://github.com/hentai-joshu/DuoCats/releases/tag/v0.2.0)
 
 以下下载说明适用于 v0.2.0，该版本不包含手绘功能。
 
@@ -164,14 +178,16 @@ DuoCats/
 ├── server.mjs             # 零依赖本地 HTTP + WebSocket 沙盒服务
 ├── SECURITY.md            # 威胁模型与漏洞反馈说明
 ├── CHANGELOG.md           # 版本更新记录
-└── LICENSE                # MIT 许可证
+└── LICENSE                # 历史版本 MIT 许可证
 ```
 
 ---
 
 ## 许可证与致谢
 
-本项目基于 [MIT License](LICENSE) 开源。
+Required Notice: Copyright (c) 2026-2027 AT SCIENCE LAB / Atong18 (DuoCats) — Noncommercial Use Only (https://github.com/Atong18/DuoCats).
+
+历史版本 v0.1.0 和 PR #1、#2 的贡献保留 [MIT 许可](LICENSE)。本次引入的上游 v0.2.0 新增代码遵循 [PolyForm Noncommercial License 1.0.0](src/upstream-license.txt)，完整条款及第三方署名随应用提供。
 
 感谢以下开源项目与公共领域资源：
 

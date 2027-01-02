@@ -1,6 +1,7 @@
 (function () {
   'use strict';
   const { hypot, min, max, exp, abs } = Math;
+  const Soccer = window.CatSoccer || null;
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const fin = (v, fallback = 0) => (Number.isFinite(+v) ? +v : fallback);
   const [W, H] = window.__DESK__ ? [1760, 990] : [1280, 720];
@@ -23,15 +24,19 @@
   const fresh = () => ({ strain: [0, 0], slip: [0, 0], breath: [1, 1], scrub: [0, 0], wind: [0, 0], heave: [0, 0], trip: [0, 0], cool: [0, 0] });
 
   function create(emit) {
-    let S = { rope: null, ball: null };
+    let S = { rope: null, ball: null, yarn: null, score: [0, 0] };
     const field = { l: 0, r: W, top: 0, sky: 0 };
     let nextId = 1;
+    const noop = () => {};
+    const soccer = Soccer ? Soccer.create({ W, H, field, emit, get: () => S, set(yarn, score) { S.yarn = yarn; if (score) S.score = score; } }) : null;
+    const cleanYarn = (y) => (soccer && soccer.clean ? soccer.clean(y) : null);
+    const cleanScore = (s) => (soccer && soccer.cleanScore ? soccer.cleanScore(s) : [0, 0]);
     const busy = [false, false];
     const ptr = [{ x: 0, y: 0, vx: 0, vy: 0, rest: 9 }, { x: 0, y: 0, vx: 0, vy: 0, rest: 9 }];
 
     function request(slot, m, remote = false) {
       if ((slot !== 0 && slot !== 1) || !m || typeof m !== 'object' || Array.isArray(m)) return;
-      const { rope, ball } = S;
+      const { rope, ball, yarn } = S;
       const away = Math.random() - 0.5;
       if (m.t === 'drop' && m.kind === 'rope' && !(rope && (rope.hold[0] >= 0 || rope.hold[1] >= 0))) {
         S.rope = { id: Date.now() * 10 + nextId++ % 10, by: slot, joined: [slot === 0, slot === 1], hold: [-1, -1], tug: false, b: [[0, 0], [0, 0]], v: [[0, 0], [0, 0]], ten: 0, c: null, shift: 0, speed: 0, line: 0, rest: 0, age: 0, gone: 0, x: Math.round(W / 2 + away * 260), top: Math.round(field.sky), ...fresh() };
@@ -42,6 +47,10 @@
         const at = fin(m.at, 0);
         S.ball = { id: Date.now() * 10 + nextId++ % 10, by, text, at: at > 0 ? at : 0, joined: [by === 0 && slot === 0, by === 1 && slot === 1], x: W / 2 + away * 300, y: field.sky - 50, vx: away * -160, vy: 60, a: 0, w: away * 9, t: 0, hold: -1, gone: 0, read: false, rest: 0, cool: 0, hits: 0, still: 0 };
         emit({ e: 'drop', kind: 'paper', by });
+      } else if (m.t === 'drop' && m.kind === 'yarn' && !yarn && soccer) {
+        soccer.drop(slot, Date.now() * 10 + nextId++ % 10);
+      } else if (yarn && soccer && (m.t === 'kick' || m.t === 'join' && m.kind === 'yarn')) {
+        soccer.request(slot, m, yarn);
       } else if (m.t === 'poke') {
         if (m.kind === 'paper' && ball && !ball.gone) {
           ball.gone = 1;
@@ -54,7 +63,7 @@
           endTug();
           rope.gone = 1;
           emit({ e: 'sink', kind: 'rope' });
-        }
+        } else if (m.kind === 'yarn' && soccer) soccer.poke(yarn);
       } else if (m.t === 'lost' && rope && m.id === rope.id) {
         S.rope = null;
         emit({ e: 'out', kind: 'rope' });
@@ -226,8 +235,9 @@
       }
     }
 
-    function step(dt, input, bodies, here) {
+    function step(dt, input, bodies, here, sizes = [1, 1]) {
       dt = min(dt, 0.05);
+      if (soccer) soccer.step(dt, bodies, here, sizes);
       for (let i = 0; i < 2; i++) {
         const p = ptr[i];
         const q = input[i];
@@ -336,7 +346,7 @@
     function applyRemote(raw) {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
       const numArr2 = (a, lo, hi) => (Array.isArray(a) && a.length === 2 ? [clamp(fin(a[0]), lo, hi), clamp(fin(a[1]), lo, hi)] : [0, 0]);
-      const next = { rope: null, ball: null };
+      const next = { rope: null, ball: null, yarn: cleanYarn(raw.yarn), score: cleanScore(raw.score) };
       if (raw.field && typeof raw.field === 'object') {
         next.field = { l: clamp(fin(raw.field.l, 0), -4000, 4000), r: clamp(fin(raw.field.r, W), -4000, 6000), top: clamp(fin(raw.field.top, 0), -2000, 2000), sky: clamp(fin(raw.field.sky, 0), -2000, 2000) };
       }
@@ -396,6 +406,7 @@
           still: clamp(fin(b.still, 0), 0, 60),
         };
       }
+      if (next.field) Object.assign(field, next.field);
       S = next;
     }
 
@@ -404,14 +415,15 @@
       request,
       step,
       applyRemote,
+      ahead: soccer ? soccer.ahead : { yarn: null, step: noop, kick: noop, heard: noop },
       TUG,
       field,
       busy,
       get state() { return S; },
       set state(v) { S = v; },
       pack: () => JSON.parse(JSON.stringify(S, round)),
-      drop() { S.rope = null; if (S.ball) S.ball.hold = -1; },
+      drop() { S.rope = S.yarn = null; S.score = [0, 0]; if (S.ball) S.ball.hold = -1; },
     };
   }
-  window.World = { create, W, H, TUG, BALL };
+  window.World = { create, W, H, TUG, BALL, YARN: Soccer ? Soccer.YARN : { r: 26, deep: 74, half: 108, post: 9 } };
 })();

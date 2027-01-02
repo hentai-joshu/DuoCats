@@ -247,6 +247,25 @@
     fat: { pel: 1.62, che: 1.2, neck: 14.5, leg: 1.08, paw: 6.5, wide: 1.42, belly: [-5.5, 1, 24], tail: [7.4, 4.3, 5.3], skull: [24, 17.8, 19], ear: [12.8, 8.6, -1.6], earLen: 0.8, earShape: [10, 1.9, 1.25, 1], cheek: [12.8, -6, 10.2, 3], head: [1.5, 2.5], girth: 1.4 },
   };
 
+  // Mapped dog ears: each side is its own anchored sling. The rest coordinates are relative
+  // to that side's root, so a lagged sling cannot pull the ear across the skull. Every signal
+  // rotates the natural hang vector about the root: the tip stays at earHang's length and the
+  // neutral pose reproduces earHang exactly. The bend handle only shapes painted strokes.
+  function earSling(B, p, side, twitch) {
+    const graphic = B.earFlat && B.earFlat[0] > 0;
+    const hang = [side * B.earHang[0], B.earHang[1], B.earHang[2]];
+    const w = B.earWeight || 1, left = side > 0;
+    const lagPitch = clamp(p[left ? 'earLaPitch' : 'earRaPitch'] || 0, -0.52, 0.46);
+    const lagSide = clamp(p[left ? 'earLaSplay' : 'earRaSplay'] || 0, -0.58, 0.98);
+    const give = 0.72 + 0.14 * w;
+    const pitch = clamp(-p.earPitch * 0.5 - twitch * 0.8 + lagPitch * give, -0.58, 0.52);
+    const splay = clamp(p.earSplay * 0.9 + (p.flap || 0) + lagSide * give, -0.32, 0.78);
+    const tip = turn(hang, 0, pitch, side * splay);
+    const bend = turn(hang, 0, pitch * 0.45, side * splay * 0.45);
+    const control = [bend[0] * 0.62, bend[1] * 0.62, bend[2] * 0.62];
+    return { out: tip, tip, control, graphic, w };
+  }
+
   // yaw: heading of the body. Returns everything the shader needs, already in view space.
   function solve(p, yaw, B = BUILD.slim) {
     // long: added to the trunk at each end, less of it while the body stands upright. view: from how high it is looked at, in degrees.
@@ -323,10 +342,19 @@
 
     const flat = p.earSplay > 0.22 ? 0.22 + (p.earSplay - 0.22) * 0.3 : p.earSplay; // further out the head would look like a hat
     const ear = (side, twitch) => {
-      // Hanging ears swing out instead of turning back.
-      const h = B.earHang, t = h ? turn([side * h[0], h[1], h[2]], 0, clamp(-p.earPitch * 0.5 - twitch * 0.8, -0.7, 0.5), side * clamp(p.earSplay * 0.9 + (p.flap || 0), -0.25, 1.5))
-        : turn(B.earTip ? [side * B.earTip[0], B.earTip[1], B.earTip[2]] : [side * 1.5, 22.6 * B.earLen, -1.5], 0, -p.earPitch * 2 - twitch, -side * flat * 2);
+      // Hanging ears swing out instead of turning back. Opt-in breeds retain a soft control point.
+      const h = B.earHang;
+      let t;
+      if (h) {
+        const sling = B.earHang && B.earFlat && B.earFlat[0] > 0 ? earSling(B, p, side, twitch) : null;
+        t = sling ? sling.out : turn([side * h[0], h[1], h[2]], 0, clamp(-p.earPitch * 0.5 - twitch * 0.8, -0.7, 0.5), side * clamp(p.earSplay * 0.9 + (p.flap || 0), -0.25, 1.5));
+      } else t = turn(B.earTip ? [side * B.earTip[0], B.earTip[1], B.earTip[2]] : [side * 1.5, 22.6 * B.earLen, -1.5], 0, -p.earPitch * 2 - twitch, -side * flat * 2);
       return [side * B.ear[0] + t[0], B.ear[1] + t[1], B.ear[2] + t[2]];
+    };
+    const earLinks = (side, twitch) => {
+      const sling = B.earHang && B.earFlat && B.earFlat[0] > 0 ? earSling(B, p, side, twitch) : null;
+      const link = sling && [sling.control, sling.tip, sling.w];
+      return link ? (side > 0 ? { L: link } : { R: link }) : {};
     };
     const light = toView(norm([-0.3, 1, 0.14]));
 
@@ -335,6 +363,7 @@
       head: place(head, 14),
       skull: B.skull,
       ear: B.ear,
+      earHang: B.earHang || null,
       earShape: B.earShape,
       cheek: B.cheek,
       snout: B.snout || [0, 0, 0, 1],
@@ -349,6 +378,7 @@
       melt: [p.meltBody * (B.melt || 1), max(p.meltLegs * (B.melt || 1), 0.01), p.meltNeck],
       earL: ear(1, p.twitchL || 0),
       earR: ear(-1, p.twitchR || 0),
+      earPaint: { ...earLinks(1, p.twitchL || 0), ...earLinks(-1, p.twitchR || 0) },
       eye: [p.eye, p.lookX, p.lookY, p.eyeMode || 0],
       mood: [clamp(p.puff, 0, 1.2), p.hiss || 0, p.cross || 0, p.wide || 0],
       face: [p.mouth || 0, p.spinner || 0, p.spinnerPhase || 0, p.spiral || 0],

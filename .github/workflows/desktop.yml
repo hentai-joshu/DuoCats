@@ -22,7 +22,7 @@ jobs:
         with:
           node-version: 24
       - run: rustup update stable --no-self-update
-      - run: node --test tests/mail.test.cjs
+      - run: node --test "tests/*.test.cjs"
       - run: cargo +stable test --manifest-path app/Cargo.toml --locked --release --features custom-protocol -- --test-threads=1
       - run: cargo +stable build --manifest-path app/Cargo.toml --locked --release --features custom-protocol
       - if: runner.os == 'Windows'

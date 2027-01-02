@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  const { W, H, BALL } = window.World;
+  const { W, H, BALL, YARN = { r: 26, deep: 74, half: 108, post: 9 } } = window.World;
   const { sin, cos, PI, hypot, min, max, exp, abs, sign } = Math;
   const { getStroke } = window.PerfectFreehand;
   const { smooth, INK } = window.Bubble;
@@ -8,6 +8,10 @@
   const WINE = '#a51f2e';
   const EDGE = '#fbfaf6';
   const AMBER = '#f0b63a';
+  const WOOL_BASE = '#f6e7cd';
+  const WOOL_WRAP = '#dc5747';
+  const WOOL_LINE = '#b93f31';
+  const WOOL_TEAL = '#3f8c8c';
   const LINK = 226;
   const N = 26;
   const COAT = ['#0a0a0b', '#f2963a'];
@@ -384,6 +388,141 @@
     };
   }
 
+  // --- 毛线球足球：奶白底缠珊瑚红与一点青线，拖着一根会甩的线头。
+  const WOOL_BANDS = [
+    { c: WOOL_LINE, p: new Path2D('M-22 -8C-10 -20 6 -21 21 -11M-24 0C-11 -12 7 -13 24 -3M-21 8C-8 -3 9 -4 23 5M-15 16C-3 8 11 8 20 13') },
+    { c: WOOL_WRAP, p: new Path2D('M-23 -11C-8 -15 9 -13 23 -4M-25 -3C-9 -7 10 -5 25 4M-23 5C-8 1 9 3 22 11') },
+    { c: WOOL_LINE, p: new Path2D('M-11 -21C-5 -6 -4 9 -6 22M0 -23C6 -8 7 7 5 23M10 -20C15 -7 16 5 14 18') },
+    { c: WOOL_TEAL, p: new Path2D('M-18 -14C-3 -10 12 -6 21 5M-4 -22C1 -8 0 8 -2 22') },
+  ];
+  function wool(g, k, turn) {
+    g.save();
+    g.scale(k, k);
+    g.fillStyle = EDGE;
+    g.beginPath(); g.arc(0, 0, 25.8, 0, 2 * PI); g.fill();
+    g.rotate(turn);
+    g.fillStyle = WOOL_BASE;
+    g.beginPath(); g.arc(0, 0, 22.2, 0, 2 * PI); g.fill();
+    g.save();
+    g.clip();
+    g.lineCap = 'round';
+    for (const b of WOOL_BANDS) { g.strokeStyle = b.c; g.lineWidth = 2.3; g.stroke(b.p); }
+    g.fillStyle = 'rgba(120,52,36,.13)';
+    g.beginPath(); g.arc(7, 9, 22, -0.3, PI * 0.85); g.fill();
+    g.restore();
+    g.strokeStyle = 'rgba(28,33,29,.42)'; g.lineWidth = 1.2;
+    g.beginPath(); g.arc(0, 0, 22.2, 0, 2 * PI); g.stroke();
+    g.restore();
+  }
+  function yarn() {
+    const string = Array.from({ length: 15 }, () => ({ x: 0, y: -999, px: 0, py: -999 }));
+    let turn = 0, squash = 0, was = null, vz = 0;
+    return {
+      update(dt, x, y, z) {
+        if (!was) { was = { x, y, z }; for (const p of string) { p.x = p.px = x; p.y = p.py = y - z; } }
+        turn += (x - was.x + (y - was.y) * 0.45) / 24;
+        const v = (z - was.z) / max(dt, 0.001);
+        if (vz < -260 && v > vz + 200) squash = min(0.3, -vz / 3800);
+        vz = v; squash *= exp(-dt / 0.075);
+        was = { x, y, z };
+        const damp = exp(-dt * 13);
+        string.forEach((p, i) => { if (!i) return; const vx = (p.x - p.px) * damp, vy = (p.y - p.py) * damp; p.px = p.x; p.py = p.y; p.x += vx; p.y += vy + (z > 6 ? 720 * dt * dt : 0); });
+        string[0].x = x - cos(turn) * 17; string[0].y = y - z + 18;
+        for (let n = 0; n < 6; n++) for (let i = 1; i < string.length; i++) {
+          const a = string[i - 1], b = string[i], dx = b.x - a.x, dy = b.y - a.y, d = hypot(dx, dy) || 1;
+          if (d > 7.6) { const m = (d - 7.6) / d, q = i === 1 ? 0 : 0.35; a.x += dx * m * q; a.y += dy * m * q; b.x -= dx * m * (1 - q); b.y -= dy * m * (1 - q); }
+        }
+      },
+      floor(g, x, y, z) { const k = exp(-z / 260); g.fillStyle = `rgba(30,40,45,${0.22 * k})`; g.beginPath(); g.ellipse(x + 3, y + 21, 25 * (0.5 + 0.5 * k), 8.5 * (0.5 + 0.5 * k), 0, 0, 2 * PI); g.fill(); },
+      draw(g, x, y, z) {
+        const pts = string.map((p) => [p.x, p.y]);
+        const s = curve(pts);
+        edge(g, s, 8.5); g.strokeStyle = WOOL_WRAP; g.lineWidth = 3.1; g.stroke(s);
+        const tail = pts[pts.length - 1], prev = pts[pts.length - 2];
+        const a = Math.atan2(tail[1] - prev[1], tail[0] - prev[0]);
+        g.strokeStyle = WOOL_LINE; g.lineWidth = 1.4;
+        for (const da of [-0.5, 0, 0.5]) { g.beginPath(); g.moveTo(tail[0], tail[1]); g.lineTo(tail[0] + cos(a + da) * 7, tail[1] + sin(a + da) * 7); g.stroke(); }
+        g.save(); g.translate(x, y - z + 22 * squash); g.scale(1 + squash, 1 - squash); wool(g, 26 / 22.2, turn); g.restore();
+      },
+    };
+  }
+
+  // --- 球场：粉笔记号线 + 爪印中圈，深色描底让白线在浅色壁纸上也看得清。
+  function chalk(g, path, show) {
+    g.strokeStyle = `rgba(28,33,29,${0.2 * show})`; g.lineWidth = 8; g.stroke(path);
+    g.strokeStyle = `rgba(255,252,243,${0.94 * show})`; g.lineWidth = 4.2; g.stroke(path);
+  }
+  function rink(g, f, show) {
+    if (show < 0.01) return;
+    const gy = (f.top + H) / 2, cx = (f.l + f.r) / 2, fl = f.l + YARN.deep, fr = f.r - YARN.deep;
+    g.save();
+    g.lineCap = g.lineJoin = 'round';
+    const box = new Path2D();
+    box.rect(f.l + 18, f.top + 12, max(0, f.r - f.l - 36), H - f.top - 30);
+    chalk(g, box, show * 0.85);
+    const half = new Path2D(); half.moveTo(cx, f.top + 12); half.lineTo(cx, H - 18);
+    chalk(g, half, show * 0.85);
+    const ring = new Path2D(); ring.arc(cx, gy, 88, 0, 2 * PI);
+    chalk(g, ring, show * 0.9);
+    g.fillStyle = `rgba(255,252,243,${0.75 * show})`;
+    g.beginPath(); g.ellipse(cx, gy + 4, 12, 10, 0, 0, 2 * PI); g.fill();
+    for (const [dx, dy] of [[-15, -9], [-5, -17], [5, -17], [15, -9]]) { g.beginPath(); g.arc(cx + dx, gy + dy, 5, 0, 2 * PI); g.fill(); }
+    for (const [fx, side] of [[fl, -1], [fr, 1]]) {
+      const b = new Path2D();
+      const x0 = side < 0 ? f.l + 18 : fx, w = YARN.deep - 18;
+      b.rect(x0, gy - YARN.half - 28, w, (YARN.half + 28) * 2);
+      chalk(g, b, show * 0.7);
+      const spot = new Path2D(); spot.arc(fx + side * 42, gy, 3.5, 0, 2 * PI);
+      g.fillStyle = `rgba(28,33,29,${0.25 * show})`; g.fill(spot);
+    }
+    g.restore();
+  }
+  const net = [0, 0];
+  function goals(g, f, show, dt, score, clock, pop = [0, 0]) {
+    if (show < 0.01) return;
+    const gy = (f.top + H) / 2, G = YARN.half, back = 1 - (1 - show) ** 3;
+    const FLAG = [WOOL_WRAP, WOOL_TEAL, AMBER, WOOL_WRAP, WOOL_TEAL];
+    for (const side of [0, 1]) {
+      const s = side ? -1 : 1, x = (side ? f.r : f.l) + s * (YARN.deep - (1 - back) * 170), bx = (side ? f.r : f.l) - s * ((1 - back) * 170 + 4), up = 72, tilt = -s * 26;
+      net[side] *= exp(-dt / 0.48);
+      const push = -s * net[side] * 25 * (0.7 + 0.3 * sin(clock * 24));
+      const T0 = [x + tilt, gy - G - up], T1 = [x + tilt, gy + G - up], B0 = [x, gy - G], B1 = [x, gy + G], R0 = [bx, gy - G + 12], R1 = [bx, gy + G - 10];
+      g.save(); g.lineCap = g.lineJoin = 'round';
+      const lace = new Path2D(), n = 9;
+      for (let i = 0; i <= n; i++) {
+        const u = i / n, y0 = T0[1] + (T1[1] - T0[1]) * u, y1 = R0[1] + (R1[1] - R0[1]) * u, sag = sin(PI * u);
+        lace.moveTo(T0[0], y0); lace.quadraticCurveTo((T0[0] + bx) / 2 + push * sag, (y0 + y1) / 2 - 8, bx + push * sag, y1);
+      }
+      for (let i = 0; i < 4; i++) { const u = (i + 0.5) / 4; lace.moveTo(T0[0] + (bx - T0[0]) * u, T0[1] + (R0[1] - T0[1]) * u); lace.quadraticCurveTo(T0[0] + (bx - T0[0]) * u + push * 2, gy - up * (1 - u), T1[0] + (bx - T1[0]) * u, T1[1] + (R1[1] - T1[1]) * u); }
+      g.fillStyle = 'rgba(255,251,242,.28)'; g.beginPath(); for (const p of [T0, B0, R0, R1, B1, T1]) g.lineTo(...p); g.closePath(); g.fill();
+      g.strokeStyle = 'rgba(28,33,29,.28)'; g.lineWidth = 3.6; g.stroke(lace);
+      g.strokeStyle = 'rgba(255,252,244,.92)'; g.lineWidth = 1.8; g.stroke(lace);
+      const frame = new Path2D(); frame.moveTo(...B0); frame.lineTo(...T0); frame.lineTo(...T1); frame.lineTo(...B1);
+      const foot = new Path2D(); foot.moveTo(...B0); foot.lineTo(...R0); foot.moveTo(...B1); foot.lineTo(...R1);
+      edge(g, foot, 8); g.strokeStyle = WOOL_LINE; g.lineWidth = 3.8; g.stroke(foot);
+      edge(g, frame, 13); g.strokeStyle = WOOL_WRAP; g.lineWidth = 7.6; g.stroke(frame);
+      // 顶梁拉一串小三角旗，进球时随网线一起轻颤。
+      const line = new Path2D(); line.moveTo(T0[0], T0[1] - 4); line.quadraticCurveTo((T0[0] + T1[0]) / 2 + push * 0.4, (T0[1] + T1[1]) / 2 - 10, T1[0], T1[1] - 4);
+      g.strokeStyle = INK; g.lineWidth = 1.4; g.stroke(line);
+      for (let i = 0; i < 5; i++) {
+        const u = (i + 0.5) / 5, fx = T0[0] + (T1[0] - T0[0]) * u + push * 0.4 * sin(PI * u), fy = T0[1] + (T1[1] - T0[1]) * u - 6 * sin(PI * u) - 3;
+        const sw = sin(clock * 3.4 + i * 1.1) * 3;
+        g.fillStyle = FLAG[i]; g.strokeStyle = INK; g.lineWidth = 1.1;
+        g.beginPath(); g.moveTo(fx - 7, fy); g.lineTo(fx + 7, fy); g.lineTo(fx + sw, fy + 14); g.closePath(); g.fill(); g.stroke();
+      }
+      // 猫耳比分牌：score[side] 是 side 方（side 号猫）的总得分，放在它把守的球门上方。
+      const big = 1 + 0.42 * pop[side];
+      g.translate(T0[0] + s * 20, T0[1] - 42); g.scale(big, big); g.rotate(-0.05 * s);
+      g.fillStyle = COAT[side];
+      for (const ex of [-1, 1]) { g.beginPath(); g.moveTo(ex * 9, -22); g.lineTo(ex * 24, -37); g.lineTo(ex * 28, -13); g.closePath(); g.fill(); g.strokeStyle = EDGE; g.lineWidth = 3; g.stroke(); }
+      g.beginPath(); g.arc(0, 0, 28, 0, 2 * PI); g.fillStyle = COAT[side]; g.fill(); g.strokeStyle = EDGE; g.lineWidth = 3.5; g.stroke();
+      g.font = '900 34px "Arial Rounded MT Bold", "Trebuchet MS", "Microsoft YaHei UI", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.strokeStyle = 'rgba(28,33,29,.75)'; g.lineWidth = 7; g.strokeText(score[side] || 0, 0, 2);
+      g.fillStyle = '#fffaf0'; g.fillText(score[side] || 0, 0, 2);
+      g.restore();
+    }
+  }
+
   function icon(g, kind, t, hot) {
     g.save();
     g.lineCap = g.lineJoin = 'round';
@@ -397,6 +536,12 @@
       g.strokeStyle = RED; g.lineWidth = 3.9; g.stroke(l);
       bow(g, 0, y(0), 0.74, (y(3) - y(-3)) / 6, 'edge');
       bow(g, 0, y(0), 0.74, (y(3) - y(-3)) / 6, 'fill');
+    } else if (kind === 'yarn') {
+      const q = sin(t * 2.4) * 2;
+      const s = new Path2D(`M6 14C13 22 20 ${11 + q} 27 ${17 + q}`);
+      g.translate(0, -abs(sin(t * 5)) * 5 * hot);
+      edge(g, s, 7); g.strokeStyle = WOOL_WRAP; g.lineWidth = 2.8; g.stroke(s);
+      wool(g, 0.88, t * (0.25 + 2.8 * hot));
     } else if (kind === 'set') {
       g.strokeStyle = INK;
       for (const i of [-1, 0, 1]) {
@@ -503,5 +648,5 @@
       },
     };
   }
-  window.Things = { rope, gauge, paper, cloth, icon, shade, puffs, COAT };
+  window.Things = { rope, gauge, paper, cloth, yarn, rink, goals, net, icon, shade, puffs, COAT };
 })();

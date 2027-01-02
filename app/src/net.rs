@@ -27,7 +27,10 @@ const MAX_FRAME: usize = 64 * 1024;
 const MAX_PARTS: u8 = 64;
 const MAX_OUTBOX: usize = 256;
 const BEAT: Duration = Duration::from_secs(2);
-const SILENCE: Duration = Duration::from_secs(9);
+const SILENCE: Duration = Duration::from_secs(15);
+// Far apart, and with a relay on another continent, one round trip takes a second or more, and some packets go twice.
+const STEP: Duration = Duration::from_secs(12);
+const DIAL: Duration = Duration::from_secs(25);
 const ABC: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const FULL: u32 = 1;
 const TIE: u32 = 2;
@@ -410,7 +413,7 @@ async fn listen(ep: Endpoint, sh: Arc<Shared>) {
         if sessions.len() >= 16 { continue; }
         let sh = sh.clone();
         sessions.spawn(async move {
-            if let Ok(Ok(conn)) = timeout(Duration::from_secs(15), async { incoming.await }).await {
+            if let Ok(Ok(conn)) = timeout(DIAL, async { incoming.await }).await {
                 answer(sh, conn).await;
             }
         });
@@ -420,8 +423,8 @@ async fn listen(ep: Endpoint, sh: Arc<Shared>) {
 async fn answer(sh: Arc<Shared>, conn: Connection) {
     let who = conn.remote_id();
     let Ok(waiting) = sh.door.try_acquire() else { return conn.close(FULL.into(), b"busy") };
-    let Ok(Ok((send, mut recv))) = timeout(Duration::from_secs(5), conn.accept_bi()).await else { return };
-    let said = timeout(Duration::from_secs(5), read(&mut recv, 64)).await;
+    let Ok(Ok((send, mut recv))) = timeout(STEP, conn.accept_bi()).await else { return };
+    let said = timeout(STEP, read(&mut recv, 64)).await;
     if !matches!((said, proof(&conn, &sh.me)), (Ok(Ok(a)), Some(b)) if ct_eq(a.as_bytes(), b.as_bytes())) {
         return conn.close(WRONG.into(), b"code");
     }
@@ -451,6 +454,11 @@ async fn answer(sh: Arc<Shared>, conn: Connection) {
     talk(sh, conn, send, recv, "host").await;
 }
 
+/// There is no word of where the other one is: not running, or it could not say so.
+fn nobody(why: &str) -> bool {
+    why.contains("NoAddress") || why.contains("No addressing information")
+}
+
 async fn call(ep: Endpoint, sh: Arc<Shared>, to: EndpointAddr) {
     let mut wait = 1;
     loop {
@@ -459,7 +467,7 @@ async fn call(ep: Endpoint, sh: Arc<Shared>, to: EndpointAddr) {
             wait = 1;
         }
         let before = sh.turn.load(std::sync::atomic::Ordering::SeqCst);
-        match timeout(Duration::from_secs(15), ep.connect(to.clone(), ALPN)).await {
+        match timeout(DIAL, ep.connect(to.clone(), ALPN)).await {
             Ok(Ok(conn)) => {
                 let word = sh.far.as_ref().and_then(|f| proof(&conn, f)).unwrap_or_default();
                 if let Ok((mut send, recv)) = conn.open_bi().await {
@@ -479,6 +487,7 @@ async fn call(ep: Endpoint, sh: Arc<Shared>, to: EndpointAddr) {
                 }
             }
             Ok(Err(e)) if format!("{e:?}").contains("known protocol") => sh.news("{\"old\":true}".into()),
+            Ok(Err(e)) if nobody(&format!("{e:?} {e:#}")) => sh.news("{\"nobody\":true}".into()),
             _ => sh.news("{\"missed\":true}".into()),
         }
         // Successful outgoing calls stay inside talk() until the link drops,
@@ -513,7 +522,7 @@ async fn read(recv: &mut RecvStream, most: usize) -> Result<String, ()> {
 
 async fn talk(sh: Arc<Shared>, conn: Connection, mut send: SendStream, mut recv: RecvStream, role: &str) {
     if role == "guest" {
-        match timeout(Duration::from_secs(10), read(&mut recv, 64)).await {
+        match timeout(DIAL, read(&mut recv, 64)).await {
             Ok(Ok(_)) => {}
             _ => return,
         }
@@ -824,5 +833,12 @@ mod tests {
         let (b, bsh, mut at_b) = program(LOVE, Some(HOME), None).await;
         tokio::spawn(call(b, bsh, there));
         wait(&mut at_b, "old").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn somebody_who_is_not_there_is_told_apart() {
+        let me = bare(SecretKey::generate(), ALPN).await;
+        let why = me.connect(EndpointAddr::from(SecretKey::generate().public()), ALPN).await.unwrap_err();
+        assert!(nobody(&format!("{why:?} {why:#}")), "{why:?}");
     }
 }

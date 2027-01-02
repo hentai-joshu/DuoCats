@@ -73,6 +73,9 @@ button { cursor: pointer; }
 #settings .where span { width: auto; padding: 0 7px; font-size: 17px; }
 #tabs button[aria-selected=true] { color: var(--ink); border-color: var(--red); }
 #pairstate { min-height: 22px; color: #1c211db3; }
+.local-info { margin: 8px 0; padding: 9px 12px; border-radius: 12px; background: #1c211d09; font-size: 13px; }
+.local-info summary { cursor: pointer; }
+.local-info pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 150px; overflow: auto; font: 12px/1.55 system-ui; -webkit-user-select: text; user-select: text; }
 #code { display: block; padding: 7px 0 9px; border-radius: 10px; background: var(--ink); color: #fff; font: 700 27px/1.1 Consolas, "Cascadia Mono", monospace; letter-spacing: .05em; text-align: center; user-select: text; }
 #line { padding-top: 6px; font-size: 13px; color: #1c211db3; text-align: center; }
 #code.long { font-size: 20px; }
@@ -181,3 +184,15 @@ body.cursor-draw, body.cursor-draw *, body.cursor-draw button, body.cursor-draw 
 #tab-look .look-preset-item .look-preset-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 #tab-look .look-preset-item button { padding: 2px 4px; border: 0; background: none; font-size: 12px; text-decoration: underline; text-decoration-color: #1c211d4d; text-underline-offset: 3px; }
 #tab-look .look-note { color: #1c211da6; font-size: 12px; line-height: 1.45; margin: 4px 0 0; }
+/* 0.4.2: 全部/猫咪/狗狗/我的预设，以及按需生成的静态品种/预设缩略图 */
+#tab-look .look-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin: 6px 0 0; }
+#tab-look .look-filters button { min-height: 28px; padding: 3px 2px; border: 1.6px solid #1c211d2e; border-radius: 9px; background: #fff8; font: 13px/1.2 "ZCOOL KuaiLe", "Microsoft YaHei UI", sans-serif; white-space: nowrap; }
+#tab-look .look-filters button[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); }
+#tab-look .look-filters button:focus-visible { outline: 2px solid var(--red); outline-offset: 1px; }
+#tab-look .look-breeds button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-height: 60px; padding: 3px 1px 4px; }
+#tab-look .look-breed-thumb { display: block; width: 40px; height: 40px; flex: 0 0 auto; background: #fffaf0d9; border-radius: 50%; box-shadow: inset 0 0 0 1px #1c211d14; }
+#tab-look .look-breeds .look-breed-name { font: 12.5px/1.15 "ZCOOL KuaiLe", "Microsoft YaHei UI", sans-serif; white-space: nowrap; }
+#tab-look .look-preset-thumb { display: block; width: 32px; height: 32px; flex: 0 0 auto; }
+#tab-look .look-preset-item.is-active { border-color: var(--ink); background: #f0b63a40; }
+#tab-look .look-preset-item .look-preset-apply[aria-pressed="true"] { font-weight: 700; color: var(--ink); text-decoration: none; }
+#tab-look .look-presets-empty { margin: 4px 0; padding: 8px 10px; border: 1.4px dashed #1c211d33; border-radius: 9px; color: #1c211da6; font-size: 12.5px; text-align: center; }

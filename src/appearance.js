@@ -30,6 +30,8 @@
   const TRANSFER_RE = /^[A-Za-z0-9_-]{1,64}$/;
   const CHUNK_KEYS = ['t', 'id', 'appearance', 'patternSeed', 'transfer', 'index', 'total', 'count', 'plain', 'marks'];
   const CHUNK_REQUIRED = ['t', 'id', 'appearance', 'transfer', 'index', 'total', 'count', 'plain', 'marks'];
+  // Upstream / older saves used `xian` for the Siamese; local canonical id is `xianluo`.
+  const canonicalBase = (id) => (id === 'xian' ? 'xianluo' : id);
 
   const clamp01 = (v) => Math.min(1, Math.max(0, v));
   const isColor = (v) => typeof v === 'string' && COLOR_RE.test(v);
@@ -68,14 +70,15 @@
   // range all mean the new fixed standard coat, so no `seed` key is ever written for fresh data.
   const legacySeed = (v) => (isSeedInt(v) ? v : null);
 
-  // Only the 10 breed presets are valid on the wire. Custom slot ids never are,
-  // even though CatLooks.has('custom-*') returns true.
+  // Only breed presets (plus input alias xian -> xianluo) are valid on the wire.
+  // Custom slot ids never are, even though CatLooks.has('custom-*') returns true.
   function isBreedId(id, L) {
-    return typeof id === 'string' && !!L && Array.isArray(L.LIST) && L.LIST.some((q) => q && q.id === id);
+    const b = canonicalBase(id);
+    return typeof b === 'string' && !!L && Array.isArray(L.LIST) && L.LIST.some((q) => q && q.id === b);
   }
 
   function firstBreed(L, preferred) {
-    if (isBreedId(preferred, L)) return preferred;
+    if (isBreedId(preferred, L)) return canonicalBase(preferred);
     return L && Array.isArray(L.LIST) && L.LIST[0] ? L.LIST[0].id : 'mo';
   }
 
@@ -108,10 +111,10 @@
   // object so private/extra fields never survive. Seed is never rolled here (no randomness at all).
   function normalizeAppearance(raw, L) {
     if (!L || typeof L.normalize !== 'function') throw new Error('CatLooks.normalize is required');
-    const fallbackBase = firstBreed(L, isPlain(raw) ? raw.base : typeof raw === 'string' && isBreedId(raw, L) ? raw : undefined);
+    const fallbackBase = firstBreed(L, isPlain(raw) ? canonicalBase(raw.base) : typeof raw === 'string' && isBreedId(raw, L) ? canonicalBase(raw) : undefined);
     let n = null;
     try { n = L.normalize(raw); } catch { n = null; }
-    const base = n && isBreedId(n.base, L) ? n.base : fallbackBase;
+    const base = n && isBreedId(n.base, L) ? canonicalBase(n.base) : fallbackBase;
     const d = L.normalize(base);
     const out = canonical7(
       base,
@@ -142,7 +145,7 @@
     for (const k of UNIT_KEYS) if (!isUnit(raw[k])) return null;
     return {
       v: 1,
-      base: raw.base,
+      base: canonicalBase(raw.base),
       fur: raw.fur.toLowerCase(),
       accent: raw.accent.toLowerCase(),
       eye: raw.eye.toLowerCase(),
@@ -168,10 +171,11 @@
   }
 
   // Legacy peers only understand mo (black cat) and nuo (orange cat). Outer id is
-  // ALWAYS mo or nuo; the exact 10-breed choice lives in appearance.base.
+  // ALWAYS mo or nuo; the exact breed choice lives in appearance.base. Old peers that do not
+  // know a newer breed (including ha/sa) reject that base and keep their current appearance.
   const MO_FALLBACK = new Set(['mo', 'nainiu', 'lihua', 'lan', 'xianluo']);
   function fallbackLookId(base) {
-    return MO_FALLBACK.has(base) ? 'mo' : 'nuo';
+    return MO_FALLBACK.has(canonicalBase(base)) ? 'mo' : 'nuo';
   }
 
   function makeLookMessage(look, L) {
@@ -257,7 +261,7 @@
     });
   }
 
-  // Accepts legacy {t:'look',id} (mo/nuo or breed fallback) and v1 appearance
+  // Accepts legacy {t:'look',id} (mo/nuo or breed fallback, including old xian -> xianluo) and v1 appearance
   // messages whose outer id is strictly mo|nuo. Optional outer patternSeed is
   // only valid on nainiu/sanhua; appearance itself stays exact 8 keys.
   function parseRemoteLook(m, L) {
@@ -266,7 +270,8 @@
     if (topKeys.some((k) => !LOOK_KEYS.includes(k))) return null;
     if (m.appearance === undefined) {
       if (!isBreedId(m.id, L) || m.patternSeed !== undefined) return null;
-      return { base: m.id, look: normalizeAppearance(m.id, L), legacy: true };
+      const base = canonicalBase(m.id);
+      return { base, look: normalizeAppearance(base, L), legacy: true };
     }
     if (m.id !== 'mo' && m.id !== 'nuo') return null;
     const w = parseRemoteAppearance(m.appearance, L);

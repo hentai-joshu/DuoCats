@@ -29,11 +29,14 @@ use windows::{
     },
 };
 
+use crate::habit::{Taps, Writing};
+
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static SOLID: AtomicBool = AtomicBool::new(false);
 static OWN: Mutex<Option<Cat>> = Mutex::new(None);
 static EATEN: AtomicBool = AtomicBool::new(false);
 static LEFT: AtomicBool = AtomicBool::new(false);
+static MIDDLE: AtomicBool = AtomicBool::new(false);
 static MODE: AtomicU8 = AtomicU8::new(0);
 static LOOK_NOW: AtomicBool = AtomicBool::new(false);
 static HEARD_AT: AtomicU32 = AtomicU32::new(0);
@@ -184,7 +187,11 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 LEFT.store(true, Relaxed);
             }
             WM_LBUTTONUP if LEFT.swap(false, Relaxed) => post("u0"),
-            WM_MBUTTONDOWN if !solid => post("b1"),
+            WM_MBUTTONDOWN if !solid => {
+                post("b1");
+                MIDDLE.store(true, Relaxed);
+            }
+            WM_MBUTTONUP if MIDDLE.swap(false, Relaxed) => post("u1"),
             WM_MOUSEWHEEL if !solid => post(format!("w{}", (e.mouseData >> 16) as i16)),
             _ => {}
         }
@@ -195,13 +202,11 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 struct Keys {
     alt: bool,
     eaten: bool,
-    taps: u8,
-    tapped: u32,
-    written: [u32; 4],
-    count: u8,
+    taps: Taps,
+    writing: Writing,
     volume: u8,
 }
-const IDLE: Keys = Keys { alt: false, eaten: false, taps: 0, tapped: 0, written: [0; 4], count: 0, volume: 0 };
+const IDLE: Keys = Keys { alt: false, eaten: false, taps: Taps::new(), writing: Writing::new(), volume: 0 };
 static TYPED: Mutex<Keys> = Mutex::new(IDLE);
 
 unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -227,11 +232,8 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let first = press && !k.alt;
                 k.alt = press;
                 if first {
-                    k.taps = if e.time.wrapping_sub(k.tapped) < 650 { k.taps + 1 } else { 1 };
-                    k.tapped = e.time;
-                    k.eaten = k.taps == 3;
+                    k.eaten = k.taps.tap(e.time);
                     if k.eaten {
-                        k.taps = 0;
                         post("next");
                     }
                 }
@@ -240,27 +242,9 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     return LRESULT(1);
                 }
             } else if press && !matches!(key, VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_LWIN | VK_RWIN) {
-                k.taps = 0;
-                if [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|m| GetAsyncKeyState(m.0 as i32) < 0) {
-                    k.count = 0;
-                } else {
-                    let mut recent = 0u8;
-                    for i in 0..k.count as usize {
-                        if e.time.wrapping_sub(k.written[i]) < 2000 {
-                            k.written[recent as usize] = k.written[i];
-                            recent += 1;
-                        }
-                    }
-                    if recent < 4 {
-                        k.written[recent as usize] = e.time;
-                        recent += 1;
-                    } else {
-                        k.written.rotate_left(1);
-                        k.written[3] = e.time;
-                    }
-                    k.count = recent;
-                }
-                post(if k.count >= 3 { "k" } else { "a" });
+                k.taps.other();
+                let shortcut = [VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|m| GetAsyncKeyState(m.0 as i32) < 0);
+                post(if k.writing.key(e.time, shortcut) { "k" } else { "a" });
             }
         }
     }
@@ -323,7 +307,7 @@ fn watch(news: Receiver<String>) {
     let mut strayed: Option<Instant> = None;
     let (mut under, mut lifted) = (None, Instant::now());
     let (mut grip, mut gripped): (Option<Grip>, bool) = (None, false);
-    let mut up = 0;
+    let (mut up, mut up1) = (0, 0);
     loop {
         thread::sleep(Duration::from_millis(if moved.elapsed().as_secs() > 4 { 16 } else { 8 }));
         while let Ok(m) = news.try_recv() {
@@ -333,6 +317,10 @@ fn watch(news: Receiver<String>) {
         up = if LEFT.load(Relaxed) && !down { up + 1 } else { 0 };
         if up > 5 && LEFT.swap(false, Relaxed) {
             tell("u0");
+        }
+        up1 = if MIDDLE.load(Relaxed) && unsafe { GetAsyncKeyState(VK_MBUTTON.0 as i32) } >= 0 { up1 + 1 } else { 0 };
+        if up1 > 5 && MIDDLE.swap(false, Relaxed) {
+            tell("u1");
         }
         let mut p = POINT::default();
         let seen = unsafe { GetCursorPos(&mut p) }.is_ok();
@@ -485,7 +473,39 @@ pub fn already_running() -> bool {
 
 struct Marks([CheckMenuItem<Wry>; 3]);
 
+/// The page runs in processes of its own. When the one that draws it dies, WebView2 shows an error page in its place, and
+/// this window covers the whole screen. So the page is loaded again; when the browser itself is gone, the program starts anew.
+fn mend(app: &AppHandle, window: &WebviewWindow) {
+    use webview2_com::{Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler};
+    let (app, born) = (app.clone(), Instant::now());
+    let _ = window.with_webview(move |view| unsafe {
+        let Ok(core) = view.controller().CoreWebView2() else { return };
+        let mut tries = 0;
+        let failed = ProcessFailedEventHandler::create(Box::new(move |page, what| {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            if let Some(what) = what {
+                what.ProcessFailedKind(&mut kind)?;
+            }
+            match kind {
+                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE if tries < 5 => {
+                    tries += 1;
+                    if let Some(page) = page {
+                        page.Reload()?;
+                    }
+                }
+                COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED if born.elapsed().as_secs() > 60 => app.restart(),
+                COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => app.exit(1),
+                _ => {}
+            }
+            Ok(())
+        }));
+        let mut token = 0;
+        let _ = core.add_ProcessFailed(&failed, &mut token);
+    });
+}
+
 pub fn start(app: &AppHandle, window: &WebviewWindow, aside: bool) -> tauri::Result<()> {
+    mend(app, window);
     WINDOW.store(window.hwnd()?.0 as isize, Relaxed);
     style(false, false);
     if aside {

@@ -48,13 +48,31 @@
       }
     }
 
+    // 带毛线球足球时奔向对方球门、绕开另一只猫并射门；没球时去抢球或守门。
+    let aim = 0, had = -1, wakeAt = 0, shoot = 0, kickAt = 0;
+    function football(dt, o, f, me, you, since) {
+      const own = slot ? f.r : f.l, way = slot ? -1 : 1, gy = (f.top + H) / 2, goal = slot ? f.l : f.r;
+      if (!o.joined[slot] && since > 0.8) request(slot, { t: 'join', kind: 'yarn' });
+      if (o.feet !== had) { had = o.feet; aim = rnd(-85, 85); shoot = rnd(280, 560); wakeAt = clock + (had === slot ? rnd(0.1, 0.3) : rnd(0.35, 0.9)); }
+      if (o.goal >= 0 || o.z > 140 || clock < wakeAt && had >= 0) { if (had !== slot) go(own + way * 260, gy + (o.y - gy) * 0.4, 460, dt); return; }
+      if (had === slot) {
+        const near = hypot(you.x - me.x, you.y - me.y) < 280 && (you.x - me.x) * way > -20, left = Math.abs(goal - o.x);
+        go(goal - way * 60, gy + aim * 0.6 + (near ? (me.y >= you.y ? 170 : -170) : 0), 500, dt);
+        if (left < shoot && clock > kickAt) { kickAt = clock + 0.7; const dx = goal - o.x, dy = gy + aim * 0.7 - o.y, d = hypot(dx, dy) || 1; request(slot, { t: 'kick', vx: dx / d * 1200, vy: dy / d * 1200 }); }
+        return;
+      }
+      if (had < 0 && o.vx * way < -300 && (o.x - own) * way < 520) { go(own + way * 110, clampY(o.y + o.vy * 0.25, gy) + 24, 760, dt); return; }
+      go(o.x + o.vx * 0.12, o.y + o.vy * 0.12 + 24, had < 0 ? 600 : 560, dt);
+    }
+    const clampY = (y, gy) => Math.max(gy - 120, min(gy + 120, y));
+
     function update(dt, world, ropeEnds, bodies) {
       clock += dt;
-      const { rope, ball } = world;
+      const { rope, ball, yarn } = world;
       const me = bodies[slot];
       const you = bodies[1 - slot];
-      quiet = rope || ball ? 0 : quiet + dt;
-      const id = (rope && rope.id) || (ball && ball.id) || 0;
+      quiet = rope || ball || yarn ? 0 : quiet + dt;
+      const id = (yarn && yarn.id) || (rope && rope.id) || (ball && ball.id) || 0;
       if (id !== item) {
         item = id;
         seen = clock;
@@ -62,7 +80,8 @@
       }
       const since = clock - seen;
 
-      if (rope && !rope.gone && since > 0.9) {
+      if (yarn && !yarn.gone && world.field) football(dt, yarn, world.field, me, you, since);
+      else if (rope && !rope.gone && since > 0.9) {
         if (rope.tug) {
           if (clock > until) {
             const breath = rope.breath[slot];

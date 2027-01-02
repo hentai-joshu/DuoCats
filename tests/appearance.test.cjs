@@ -8,6 +8,7 @@ const A = require('../src/appearance.js');
 
 const root = path.resolve(__dirname, '..');
 const TEN = ['mo', 'nuo', 'bai', 'nainiu', 'sanhua', 'lihua', 'lan', 'buou', 'xianluo', 'jubai'];
+const BREEDS = TEN.concat(['ha', 'sa', 'golden', 'dachshund', 'beagle']);
 const SEED_BASES = ['nainiu', 'sanhua'];
 const SEVEN = ['base', 'fur', 'accent', 'eye', 'body', 'pupil', 'fluff'];
 const EIGHT = SEVEN.concat(['seed']);
@@ -112,8 +113,8 @@ test('nainiu/sanhua default to the fixed standard coat; only an explicit legacy 
   assert.deepEqual(plain(A.normalizeAppearance('sanhua', fresh)), plain(A.normalizeAppearance('sanhua', fresh)));
   for (let i = 0; i < 20; i++) assert.equal(Object.hasOwn(A.normalizeAppearance('nainiu', fresh), 'seed'), false);
 
-  // The other 8 breeds never carry seed or standard, even with a legacy seed in the input.
-  for (const id of TEN) {
+  // The other 10 breeds never carry seed or standard, even with a legacy seed in the input.
+  for (const id of BREEDS) {
     if (SEED_BASES.includes(id)) continue;
     assert.deepEqual(Object.keys(A.normalizeAppearance({ base: id, seed: 777 }, L)), SEVEN, id);
   }
@@ -149,7 +150,7 @@ test('wire appearance stays the exact 8 keys, lowercased and strictly validated 
 
 test('makeLookMessage keeps outer id mo/nuo, exact breed in appearance.base, and only explicit legacy seeds', () => {
   const L = loadLooks();
-  for (const breed of TEN) {
+  for (const breed of BREEDS) {
     const look = A.normalizeAppearance(breed, L);
     const msg = A.makeLookMessage(look, L);
     assert.deepEqual(Object.keys(msg), ['t', 'id', 'appearance'], breed);
@@ -855,4 +856,168 @@ test('over remote point cap sends only base look with no chunks while local save
   assert.equal(sent.length, 2);
   assert.equal(sent[1].t, 'look');
   assert.equal(sent.filter((m) => m.t === 'coatPaintChunk' || m.t === 'coatPaint').length, 0);
+});
+
+test('dog breeds and legacy xian normalise on wire/storage while outer id stays strictly mo/nuo', () => {
+  const L = loadLooks();
+  assert.equal(A.isBreedId('ha', L), true);
+  assert.equal(A.isBreedId('sa', L), true);
+  assert.equal(A.isBreedId('xian', L), true);
+  assert.equal(A.isBreedId('custom-me', L), false);
+  assert.equal(A.fallbackLookId('xian'), 'mo');
+  assert.equal(A.fallbackLookId('ha'), 'nuo');
+  assert.equal(A.fallbackLookId('sa'), 'nuo');
+
+  const good = { v: 1, base: 'xian', fur: '#AABBCC', accent: '#112233', eye: '#445566', body: 0.3, pupil: 0.5, fluff: 0.7 };
+  const w = A.parseRemoteAppearance(good, L);
+  assert.deepEqual(plain(w), { ...good, base: 'xianluo', fur: '#aabbcc' });
+  assert.deepEqual(Object.keys(w), WIRE);
+  const aliasLook = A.parseRemoteLook({ t: 'look', id: 'xian' }, L);
+  assert.equal(aliasLook.legacy, true);
+  assert.equal(aliasLook.base, 'xianluo');
+  assert.equal(aliasLook.look.base, 'xianluo');
+  assert.equal(A.parseRemoteLook({ t: 'look', id: 'xian', appearance: good }, L), null, 'outer id with appearance must still be mo/nuo');
+
+  for (const base of ['ha', 'sa', 'golden', 'dachshund', 'beagle']) {
+    const old = A.parseRemoteLook({ t: 'look', id: base }, L);
+    assert.equal(old.legacy, true);
+    assert.equal(old.base, base);
+    assert.equal(old.look.base, base);
+    const n = A.normalizeAppearance({ base, seed: 123, paint: { plain: true, marks: [[6, 1, 2, 3, 4, '#ABCDEF']] } }, L);
+    assert.equal(n.base, base);
+    assert.equal(Object.hasOwn(n, 'seed'), false);
+    const msg = A.makeLookMessage(n, L);
+    assert.ok(msg.id === 'mo' || msg.id === 'nuo');
+    assert.equal(msg.appearance.base, base);
+    assert.deepEqual(Object.keys(msg.appearance), WIRE);
+    const parsed = A.parseRemoteLook(msg, L);
+    assert.equal(parsed.legacy, false);
+    assert.equal(parsed.look.base, base);
+    assert.equal(A.parseRemoteLook({ t: 'look', id: base, appearance: msg.appearance }, L), null);
+  }
+
+  const storage = fakeStorage({
+    [A.STORAGE_KEY]: JSON.stringify({
+      v: 1,
+      me: { base: 'xian' },
+      mate: { base: 'ha' },
+      presets: [{ id: 'p1', name: '旧暹罗', look: { base: 'xian' } }, { id: 'p2', name: '萨摩', look: 'sa' }],
+    }),
+  });
+  const store = A.createStore({ CatLooks: L, storage });
+  assert.equal(store.get('me').base, 'xianluo');
+  assert.equal(store.get('mate').base, 'ha');
+  assert.deepEqual(store.listPresets().map((p) => p.look.base), ['xianluo', 'sa']);
+  assert.equal(store.trySet('me', 'sa').ok, true);
+  assert.equal(A.createStore({ CatLooks: L, storage }).get('me').base, 'sa');
+});
+
+test('dog hand-paint coatPaint and long chunks reassemble exactly over dog base looks', () => {
+  const L = loadLooks();
+  const small = { plain: false, marks: [[0, -4, 12, 1, 6, '#102030'], [5, 0, -18, -2, 8, '#a1b2c3'], [6, 3, -25, 0, 3, 'erase']] };
+  const cur = A.normalizeAppearance({ base: 'ha', fur: '#5b6678', accent: '#f4f1ea' }, L);
+  const paintMsg = A.makeCoatPaintMessage({ ...cur, paint: small }, L);
+  assert.equal(paintMsg.t, 'coatPaint');
+  assert.ok(paintMsg.id === 'mo' || paintMsg.id === 'nuo');
+  assert.equal(paintMsg.appearance.base, 'ha');
+  const applied = A.parseRemoteCoatPaint(paintMsg, cur, L);
+  assert.equal(applied.base, 'ha');
+  assert.deepEqual(plain(applied.paint), small);
+  assert.equal(A.parseRemoteCoatPaint(paintMsg, A.normalizeAppearance({ base: 'sa' }, L), L), null, 'paint never lands on another breed');
+
+  const marks = Array.from({ length: 320 }, (_, i) => [i % 7, (i % 21) - 10, (i % 15) * 2 - 12, 0, 4.25, '#12ab34']);
+  const look = A.normalizeAppearance({ base: 'sa', paint: { plain: true, marks } }, L);
+  const chunks = A.makeCoatPaintChunks(look, L, { maxBytes: 1800 });
+  assert.ok(chunks.length > 1);
+  for (const c of chunks) {
+    assert.equal(c.t, 'coatPaintChunk');
+    assert.ok(c.id === 'mo' || c.id === 'nuo');
+    assert.equal(c.appearance.base, 'sa');
+    assert.ok(Buffer.byteLength(JSON.stringify(c), 'utf8') <= A.LOOK_PACKET_MAX_BYTES);
+  }
+  const rx = A.createLookReceiver({ CatLooks: L });
+  const baseLook = rx.accept(A.makeLookMessage(look, L), null).look;
+  let full = null;
+  for (const c of chunks) {
+    const r = rx.accept(c, baseLook);
+    if (r) full = r.look;
+  }
+  assert.ok(full, 'final dog chunk returns full look');
+  assert.equal(full.base, 'sa');
+  assert.equal(A.sameLook(full, look), true);
+});
+
+test('golden, dachshund and beagle persist, sync via v1 wire and hand-paint on their own dog base', () => {
+  const L = loadLooks();
+  const marks = [[0, 2, 8, 1, 5, '#aabbcc'], [2, -3, 5, 0, 4, '#112233'], [5, 0, -12, -1, 6, '#445566'], [6, 1, -20, 0, 3, 'erase']]
+    .concat(Array.from({ length: 160 }, (_, i) => [i % 7, (i % 21) - 10, (i % 15) * 2 - 12, 0, 4.25, '#12ab34']));
+  for (const [base, kind] of [['golden', 30], ['dachshund', 31], ['beagle', 32]]) {
+    assert.equal(A.isBreedId(base, L), true);
+    assert.equal(L.dog(base), true);
+    assert.equal(L.coat(base).kind, kind);
+    // Newer dogs have no legacy id of their own, but old peers can still receive a safe
+    // cat-shaped fallback wrapper; a lone old-style {t:'look',id:<new dog>} is accepted as legacy.
+    assert.equal(A.fallbackLookId(base), 'nuo');
+    const old = A.parseRemoteLook({ t: 'look', id: base }, L);
+    assert.equal(old.legacy, true);
+    assert.equal(old.base, base);
+    assert.equal(old.look.base, base);
+    const painted = { base, paint: { plain: true, marks }, seed: 42 };
+    const n = A.normalizeAppearance(painted, L);
+    assert.equal(n.base, base);
+    assert.equal(Object.hasOwn(n, 'seed'), false);
+    assert.deepEqual(plain(n.paint), painted.paint);
+    const msg = A.makeLookMessage(n, L);
+    assert.equal(msg.t, 'look');
+    assert.equal(msg.id, 'nuo');
+    assert.deepEqual(Object.keys(msg.appearance), WIRE);
+    assert.equal(msg.appearance.v, 1);
+    assert.equal(msg.appearance.base, base);
+    const parsed = A.parseRemoteLook(msg, L);
+    assert.equal(parsed.legacy, false);
+    assert.equal(parsed.base, base);
+    assert.equal(A.fallbackLookId(base), 'nuo');
+    const paintMsg = A.makeCoatPaintMessage({ ...n, paint: painted.paint }, L);
+    assert.equal(paintMsg.t, 'coatPaint');
+    assert.equal(paintMsg.appearance.base, base);
+    assert.equal(paintMsg.id, 'nuo');
+    const applied = A.parseRemoteCoatPaint(paintMsg, n, L);
+    assert.equal(applied.base, base);
+    assert.deepEqual(plain(applied.paint), painted.paint);
+    // A multi-chunk hand-paint overlay rides on exactly the new dog base and reassembles.
+    const chunks = A.makeCoatPaintChunks(n, L, { maxBytes: 1800 });
+    assert.ok(chunks.length > 1);
+    for (const c of chunks) {
+      assert.equal(c.t, 'coatPaintChunk');
+      assert.equal(c.id, 'nuo');
+      assert.equal(c.appearance.base, base);
+      assert.ok(Buffer.byteLength(JSON.stringify(c), 'utf8') <= A.LOOK_PACKET_MAX_BYTES);
+    }
+    const rx = A.createLookReceiver({ CatLooks: L });
+    const rxBase = rx.accept(A.makeLookMessage(n, L), null);
+    let full = null;
+    for (const c of chunks) {
+      const r = rx.accept(c, rxBase.look);
+      if (r) full = r.look;
+    }
+    assert.ok(full);
+    assert.equal(full.base, base);
+    assert.deepEqual(plain(full.paint), painted.paint);
+  }
+  const storage = fakeStorage({
+    [A.STORAGE_KEY]: JSON.stringify({
+      v: 1,
+      me: { base: 'golden' },
+      mate: { base: 'dachshund' },
+      presets: [{ id: 'p1', name: '比格', look: { base: 'beagle' } }],
+    }),
+  });
+  const store = A.createStore({ CatLooks: L, storage });
+  assert.equal(store.get('me').base, 'golden');
+  assert.equal(store.get('mate').base, 'dachshund');
+  assert.deepEqual(store.listPresets().map((p) => p.look.base), ['beagle']);
+  for (const base of ['golden', 'dachshund', 'beagle']) {
+    assert.equal(store.trySet('me', base).ok, true);
+    assert.equal(A.createStore({ CatLooks: L, storage }).get('me').base, base);
+  }
 });

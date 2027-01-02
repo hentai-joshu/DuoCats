@@ -48,6 +48,7 @@
     <div class="row"><span>我的配对码</span><button type="button" id="copycode" class="small">复制</button></div>
     <output id="code"></output>
     <p id="line" hidden></p>
+    <details id="connection" class="local-info" hidden><summary>连接诊断</summary><pre id="diagnosis"></pre><button type="button" class="small" id="copydiag">复制诊断（不含配对码）</button></details>
     <label id="viarow">走哪个网络<select id="nets" name="net"></select></label>
     <div id="joinrow"><input id="theircode" name="theircode" placeholder="填对方的配对码" aria-label="对方的配对码" maxlength="17" spellcheck="false"><button type="button" id="join">连上</button></div>
     <p id="pairhint" role="alert" hidden></p>
@@ -56,11 +57,12 @@
   </section>
   <section id="tab-cat" hidden>
     <div id="whose" role="group" aria-label="选择猫咪形象"><button type="button" data-whose="me">我的猫</button><button type="button" data-whose="mate">陪练猫</button></div>
-    <div id="looks" role="group" aria-label="黑猫或大橘"></div>
+    <div id="looks" role="group" aria-label="选择宠物"></div>
     <p id="lookhint"></p>
     <label>我的名字<input type="text" name="myname" maxlength="8" placeholder="对方会看到"></label>
     <fieldset class="where" id="moderow" hidden><legend>现在</legend><label><input type="radio" name="mode" value="stay"><span>常驻</span></label><label><input type="radio" name="mode" value="work"><span>工作</span></label><label><input type="radio" name="mode" value="away"><span>隐藏</span></label></fieldset>
     <p id="modehint" hidden>连按三次右 Alt 切换模式</p>
+    <label id="typingrow" hidden>工作模式下打字时避让<input type="checkbox" name="avoidTyping"></label>
     <label id="screenrow" hidden>跟着鼠标去别的屏幕<input type="checkbox" name="screens"></label>
     <fieldset class="where" id="moverow" aria-label="我的猫怎么跟着鼠标"><legend>我的猫</legend><label><input type="radio" name="move" value="follow"><span>跟随</span></label><label><input type="radio" name="move" value="near"><span>贴近</span></label><label><input type="radio" name="move" value="free"><span>自由</span></label></fieldset>
     <label title="关闭后保留设置、菜单、拖动和推窗，不播放点击、滚轮或中键反馈">鼠标反馈<input type="checkbox" name="feedback"></label>
@@ -81,9 +83,10 @@
   </section>
   <section id="tab-look" hidden>
     <div id="look-preview-wrap"><canvas id="look-preview" width="264" height="196" aria-label="外观实时预览"></canvas></div>
-    <div id="look-who" class="look-who" role="group" aria-label="选择要编辑的猫"><button type="button" data-look-who="me" aria-pressed="true">我的猫</button><button type="button" data-look-who="mate" aria-pressed="false">离线伙伴</button></div>
+    <div id="look-who" class="look-who" role="group" aria-label="选择要编辑的宠物"><button type="button" data-look-who="me" aria-pressed="true">我的宠物</button><button type="button" data-look-who="mate" aria-pressed="false">离线伙伴</button></div>
     <p id="look-target-hint" class="look-note"></p>
-    <div id="look-breeds" class="look-breeds" role="group" aria-label="猫咪品种"></div>
+    <div id="look-filters" class="look-filters" role="group" aria-label="筛选宠物" aria-controls="look-breeds look-presets"><button type="button" data-look-filter="all" aria-pressed="true">全部</button><button type="button" data-look-filter="cat" aria-pressed="false">猫咪</button><button type="button" data-look-filter="dog" aria-pressed="false">狗狗</button><button type="button" data-look-filter="mine" aria-pressed="false">我的预设</button></div>
+    <div id="look-breeds" class="look-breeds" role="group" aria-label="宠物品种"></div>
     <div class="look-paint-row"><button type="button" id="look-paint" class="small">绘制花色</button><button type="button" id="look-standard" class="small" hidden>恢复标准款</button></div>
     <label class="look-color">主色<input type="color" id="look-fur" value="#060607"></label>
     <label class="look-color">副色<input type="color" id="look-accent" value="#48484e"></label>
@@ -93,13 +96,15 @@
     <label class="look-range">蓬松<input type="range" id="look-fluff" min="0" max="1" step="0.01"><span id="look-fluff-val" class="look-val">0%</span></label>
     <div class="row links"><button type="button" id="look-reset">恢复当前品种默认</button></div>
     <div class="look-preset-save"><input type="text" id="look-preset-name" maxlength="16" placeholder="预设名（仅本机保存）" aria-label="预设名称"><button type="button" id="look-save" class="small">保存预设</button></div>
-    <div id="look-presets" class="look-presets" role="group" aria-label="本地外观预设"></div>
+    <div id="look-presets" class="look-presets" role="group" aria-label="本地外观预设"><p class="look-presets-empty" role="status">还没有本地预设</p></div>
     <p id="look-hint" class="look-note" role="status"></p>
   </section>
   <section id="tab-play" hidden>
     <label>先别打扰我<input type="checkbox" name="dnd"></label>
     <label>陪练会偶尔靠近<input type="checkbox" name="visit"></label>
     <div class="row links"><button type="button" id="quit" hidden>退出双猫</button></div>
+    <details class="local-info" id="licenses"><summary>双猫个人版 0.4.2 · 许可与署名</summary><pre id="license-text">Required Notice: Copyright (c) 2026-2027 AT SCIENCE LAB / Atong18 (DuoCats) — Noncommercial Use Only (https://github.com/Atong18/DuoCats).
+https://polyformproject.org/licenses/noncommercial/1.0.0</pre></details>
   </section>
 </form>
 <div id="say" class="float words" role="status" hidden></div>
@@ -125,6 +130,7 @@
 <script src="src/cat-motion.js"></script>
 <script src="src/fx.js"></script>
 <script src="src/sound.js"></script>
+<script src="src/soccer.js"></script>
 <script src="src/world.js"></script>
 <script src="src/bubble.js"></script>
 <script src="src/things.js"></script>

@@ -19,7 +19,7 @@
   uniform vec4 uA[${CAPSULES}], uB[${CAPSULES}];
   uniform vec3 uHead, uSkull;
   uniform mat3 uHeadInv;
-  uniform vec3 uEarL, uEarR, uEarRoot;
+  uniform vec3 uEarL, uEarR, uEarRoot, uEarHang;
   uniform vec4 uEye;       // open, lookX, lookY, mode (0 ring, 1 happy, 2 dizzy, 3 screwed up)
   uniform vec4 uMood;      // hair on end, hissing, cross (lids slant inwards), wide eyes
   uniform vec3 uMelt;      // how far legs melt into the body, into each other, and the head into the neck
@@ -173,6 +173,42 @@
     Z = length(r) > 1e-3 ? normalize(r) : uFwd;
     X = cross(Z, Y);
   }
+  // A floppy ear's skin turns about its skull-side root. Pick and paint use the neutral
+  // earHang frame anchored at that root, so a mark placed on a swung ear stays on that part.
+  // The falloff reaches zero outside the lobe; upright ears skip this map.
+  float earStrokeW(vec3 q, vec3 root, vec3 tip, vec3 rest, out vec3 canon) {
+    canon = q;
+    vec3 v = tip - root;
+    float len = length(v);
+    if (len < 1e-4) return 0.;
+    vec3 e = v / len, d = q - root;
+    float along = dot(d, e), u = along / len, s = clamp(u, 0., 1.);
+    float radius = mix(uEarShape.x, uEarShape.y, pow(max(s, 0.0001), max(uEarShape.z, 0.01)));
+    float rn = length(d - e * (s * len)) / max(radius, 0.01);
+    float w = (1. - smoothstep(1., 1.38, rn)) * smoothstep(-.18, .06, u) * (1. - smoothstep(1.04, 1.35, u));
+    if (w <= 0.) return 0.;
+    vec3 ex = normalize(vec3(1., 0., 0.) - e * e.x), ez = cross(e, ex);
+    // Read the live material point on the ear, then lay that material fraction back
+    // out along the neutral hanging axis. The rest axis is anchored at the same root.
+    float lr = length(rest);
+    vec3 r = lr > 1e-4 ? rest / lr : e;
+    if (lr <= 1e-4) lr = len;
+    vec3 rx = vec3(1., 0., 0.) - r * r.x;
+    if (length(rx) < 1e-4) rx = vec3(0., 0., 1.) - r * r.z;
+    rx = normalize(rx);
+    vec3 rz = cross(r, rx);
+    vec3 mapped = dot(d, ex) * rx + u * lr * r + dot(d, ez) * rz;
+    canon = root + mapped;
+    return w;
+  }
+  vec3 earStroke(vec3 q) {
+    if (uEarFlat.x <= 0.) return q;
+    vec3 rootL = vec3(uEarRoot.x, uEarRoot.yz), rootR = vec3(-uEarRoot.x, uEarRoot.yz);
+    vec3 outL, outR;
+    vec3 restL = vec3(uEarHang.x, uEarHang.yz), restR = vec3(-uEarHang.x, uEarHang.yz);
+    float wL = earStrokeW(q, rootL, uEarL, restL, outL), wR = earStrokeW(q, rootR, uEarR, restR, outR);
+    return mix(mix(q, outL, wL), outR, wR);
+  }
   // Where a surface point sits in the frame of the part it belongs to.
   vec3 localOf(vec3 p, float id) {
     if (id < .5) {
@@ -193,7 +229,8 @@
     vec3 o, X, Y, Z;
     frameOf(id, o, X, Y, Z);
     vec3 d = p - o;
-    return vec3(dot(d, X), dot(d, Y), dot(d, Z));
+    vec3 q = vec3(dot(d, X), dot(d, Y), dot(d, Z));
+    return id < 1.5 ? earStroke(q) : q;
   }
 
   // One orthographic ray into the cat. p: the surface point (only when it hit), gap: how close it came.
@@ -681,6 +718,58 @@
       return mix(uFur, uPale, (1. - smoothstep(-.85, -.05, up)) * .55);
     }
 
+    if (uCoat == 30) { // golden retriever: warm gold, deep-gold dropped ears, pale muzzle/chest
+      if (id == 6.) return mix(uFur, uPale, smoothstep(.7, 1., tailPos(p)) * .38);
+      if (id > 1.) {
+        int leg = 2 + (int(id) - 2) * 3;
+        float legDown = dot(p - uA[leg + 2].xyz, uUp);
+        return mix(uFur, uPale, (1. - smoothstep(3.8, 6.6, legDown)) * .58);
+      }
+      if (id == 1.) {
+        if (isEar) return mix(uFur, uAccent, .92);
+        float muzzle = uSnout.z > .5 ? smoothstep(-.15, 1.3, round3(q) - snout(q)) : 0.;
+        return mix(uFur, uPale, muzzle * .88);
+      }
+      float bib = smoothstep(.24, .82, chest) * (1. - smoothstep(-.08, .5, up));
+      return mix(uFur, uPale, bib * .9);
+    }
+
+    if (uCoat == 31) { // dachshund: chocolate, dark ears, caramel brows and paws
+      if (id == 6.) return mix(uFur, uThird, smoothstep(.5, 1., tailPos(p)) * .28);
+      if (id > 1.) {
+        int leg = 2 + (int(id) - 2) * 3;
+        float legDown = dot(p - uA[leg + 2].xyz, uUp);
+        return mix(uFur, uAccent, 1. - smoothstep(4.6, 7.2, legDown));
+      }
+      if (id == 1.) {
+        if (isEar) return uThird * .84;
+        float brow = length((vec2(x, y) - vec2(.35, .275)) / vec2(.175, .1));
+        float tan = (1. - smoothstep(.72, 1.12, brow)) * smoothstep(.04, .22, s.z);
+        return mix(uFur, uAccent, tan * .95);
+      }
+      return mix(uFur, uThird, smoothstep(.55, 1., up) * (1. - smoothstep(.1, .45, chest)) * .16);
+    }
+
+    if (uCoat == 32) { // beagle: white, warm tan head and ears, black saddle, white tail tip
+      if (id == 6.) {
+        float tip = smoothstep(.68, .86, tailPos(p));
+        return mix(mix(uThird, uAccent, .16), uFur, tip);
+      }
+      if (id > 1.) return uFur;
+      if (id == 1.) {
+        if (isEar) return uAccent;
+        float muzzle = uSnout.z > .5 ? smoothstep(-.1, 1.3, round3(q) - snout(q)) : 0.;
+        float beaglePatch = length((vec2(x, y) - vec2(.38, .19)) / vec2(.3, .4));
+        float tan = (1. - smoothstep(.72, 1.1, beaglePatch)) * smoothstep(.055, .18, x)
+                  * smoothstep(-.18, .08, s.z) * (1. - muzzle);
+        return mix(uFur, uAccent, tan * .96);
+      }
+      float wavy = up + .06 * sin(along * .22 + side * .35);
+      float saddle = smoothstep(.24, .62, wavy) * smoothstep(-.08, .14, h0)
+                   * (1. - smoothstep(.76, .96, h0));
+      return mix(uFur, uThird, saddle);
+    }
+
     // uCoat == 27: orange-white bicolour — ginger tabby back/head, white blaze, bib and socks, white tail tip
     if (id == 6.) {
       float at = tailPos(p);
@@ -801,8 +890,12 @@
     }
     if (uSnout.z > .5) { // a wet nose, and a mouth that always smiles a little
       if (spot(q, vec3(0., uSnout.x - uSnout.z * .27, uSnout.y + uSnout.z * .92), vec3(0., -.1, 1.), e) && uBead.y > .05 && uFace.x < .1 && uMood.y < .05) {
-        vec2 t = vec2(abs(e.x), e.y - .4 + (uBead.x - 1.) * 1.2) / uBead.y;
-        col = mix(col, uNose, line((max(abs(length(t - vec2(2.5, 1.)) - 2.5) - .5 / uBead.y, t.y - 1.)) * uBead.y));
+        // One continuous canine lip, rounded at both corners. Keep the tongue over it.
+        float span = 4.8 * uBead.y;
+        float x = min(abs(e.x), span);
+        float smile = -.95 + (1.65 * uBead.y) * (x / span) * (x / span);
+        float lip = length(vec2(abs(e.x) - x, e.y - smile)) - .56;
+        col = mix(col, uNose, line(lip));
       }
       if (uTongue > .03 && lips(q, e)) { // panting
         float l = 5.4 * uTongue; vec2 t = vec2(e.x, e.y + 1. + clamp(-(e.y + 1.), 0., l - 2.3));
@@ -1047,9 +1140,49 @@
     return { heads, links, linkCount, margin };
   }
 
+  const smoothJS = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  // JS mirror of earStrokeW/earStroke. Floppy ears read the live earL/R axis and write in the
+  // neutral earHang frame about the same root; points outside the lobe keep head-local coords.
+  function earStrokeJS(shape, q) {
+    if (!shape || !shape.earFlat || !(shape.earFlat[0] > 0) || !shape.ear || !q) return q;
+    const one = (tip, side) => {
+      if (!tip) return [...q, 0];
+      const R = [side * shape.ear[0], shape.ear[1], shape.ear[2]];
+      const v = [tip[0] - R[0], tip[1] - R[1], tip[2] - R[2]], len = Math.hypot(...v);
+      if (len < 1e-4) return [...q, 0];
+      const e = v.map((n) => n / len), d = [q[0] - R[0], q[1] - R[1], q[2] - R[2]];
+      const along = d[0] * e[0] + d[1] * e[1] + d[2] * e[2], u = along / len, s = Math.max(0, Math.min(1, u));
+      const es = shape.earShape || [8, 2, 1, 1];
+      const radius = es[0] + (es[1] - es[0]) * Math.pow(Math.max(s, 1e-4), Math.max(es[2], 0.01));
+      const rd = Math.hypot(d[0] - e[0] * s * len, d[1] - e[1] * s * len, d[2] - e[2] * s * len);
+      const w = (1 - smoothJS(1, 1.38, rd / Math.max(radius, 0.01))) * smoothJS(-0.18, 0.06, u) * (1 - smoothJS(1.04, 1.35, u));
+      if (w <= 0) return [...q, 0];
+      const ex = [1 - e[0] * e[0], -e[1] * e[0], -e[2] * e[0]], en = Math.hypot(...ex);
+      if (en < 1e-4) return [...q, 0];
+      ex[0] /= en; ex[1] /= en; ex[2] /= en;
+      const ez = [e[1] * ex[2] - e[2] * ex[1], e[2] * ex[0] - e[0] * ex[2], e[0] * ex[1] - e[1] * ex[0]];
+      const hang = shape.earHang || shape.earRest;
+      const ref = hang && hang.length >= 3 ? [side * hang[0], hang[1], hang[2]] : null;
+      let lr = ref ? Math.hypot(...ref) : 0, r;
+      if (lr > 1e-4) r = ref.map((n) => n / lr);
+      else { r = e; lr = len; }
+      let rx = [1 - r[0] * r[0], -r[1] * r[0], -r[2] * r[0]], rn = Math.hypot(...rx);
+      if (rn < 1e-4) { rx = [-r[2] * r[0], -r[2] * r[1], 1 - r[2] * r[2]]; rn = Math.hypot(...rx); }
+      rx[0] /= rn; rx[1] /= rn; rx[2] /= rn;
+      const rz = [r[1] * rx[2] - r[2] * rx[1], r[2] * rx[0] - r[0] * rx[2], r[0] * rx[1] - r[1] * rx[0]];
+      const a = d[0] * ex[0] + d[1] * ex[1] + d[2] * ex[2];
+      const b = d[0] * ez[0] + d[1] * ez[1] + d[2] * ez[2];
+      const mapped = [0, 1, 2].map((i) => a * rx[i] + b * rz[i] + u * lr * r[i]);
+      return [R[0] + mapped[0], R[1] + mapped[1], R[2] + mapped[2], w];
+    };
+    const outL = one(shape.earL, 1), outR = one(shape.earR, -1), wL = outL[3], wR = outR[3];
+    return q.map((v, i) => { const a = v + (outL[i] - v) * wL; return a + (outR[i] - a) * wR; });
+  }
+
   // The JS mirror of GLSL frameOf/localOf, used by tests to check pick()'s local coordinates
   // against the pose on the CPU. p: a point in view space; shape: from CatPose.solve.
   // Part 0 (torso) is skin coordinates on the reference cylinder; other parts are rigid frames.
+  // Part 1 uses canonical floppy-ear coordinates when the shape opts into flat ears.
   function localOfJS(shape, p, part) {
     const a = shape.a, b = shape.b;
     if (part === 0) {
@@ -1080,215 +1213,767 @@
       X = [Z[1] * Y[2] - Z[2] * Y[1], Z[2] * Y[0] - Z[0] * Y[2], Z[0] * Y[1] - Z[1] * Y[0]];
     }
     const dv = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
-    return [X, Y, Z].map((ax) => Math.round(dv[0] * ax[0] * 1e4 + dv[1] * ax[1] * 1e4 + dv[2] * ax[2] * 1e4) / 1e4);
+    const q = [X, Y, Z].map((ax) => dv[0] * ax[0] + dv[1] * ax[1] + dv[2] * ax[2]);
+    const out = part === 1 ? earStrokeJS(shape, q) : q;
+    return out.map((v) => Math.round(v * 1e4) / 1e4);
   }
 
-  function createRenderer(canvas, who) {
-    const coatOf = (q) => (typeof q === 'string' ? window.CatLooks.coat(q) : q); // see looks.js
-    let coatRef = who;
-    let C = coatOf(who);
-    const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false });
-    if (!gl) throw new Error('WebGL2 is not available');
+  // ---- shared studio ------------------------------------------------------
+  // Every renderer draws into one hidden WebGL2 canvas ("the studio"); the visible canvas handed to
+  // create() stays a plain 2D canvas and only receives the finished picture through drawImage. No
+  // visible canvas is ever bound to WebGL, so a missing WebGL2 or a lost context can fall back to
+  // the independent 2D cat below on the next frame and recover to WebGL afterwards.
+  const GL_OPTS = { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' };
+  const LOSS_WINDOW = 10 * 60 * 1000, MAX_FALLS = 3, DEFAULT_QUIET = 20000, COST_SS_LIMIT = 14, COST_MIN_MPX = 0.5;
+  const MAX_DRAW_ERRORS = 3; // consecutive throwing frames before WebGL is given up for good
+  const quietDefault = () => {
+    const cfg = typeof window !== 'undefined' ? window.CatRenderConfig : null;
+    return cfg && Number.isFinite(cfg.quietMs) && cfg.quietMs >= 0 ? cfg.quietMs : DEFAULT_QUIET;
+  };
+  const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+  const safeHex = (v, fb) => (typeof v === 'string' && HEX6.test(v) ? hex(v) : hex(fb));
+  const clamp01 = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.5);
 
-    function program(frag) {
-      const p = gl.createProgram();
-      for (const [type, src] of [[gl.VERTEX_SHADER, VERT], [gl.FRAGMENT_SHADER, frag]]) {
-        const s = gl.createShader(type);
-        gl.shaderSource(s, src);
-        gl.compileShader(s);
-        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
-        gl.attachShader(p, s);
-      }
-      gl.linkProgram(p);
-      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-      const at = {};
-      return { p, u: (n) => (n in at ? at[n] : (at[n] = gl.getUniformLocation(p, n))) };
+  const studio = {
+    canvas: null, gl: null, up: false, off: false, lost: false, unavailable: false,
+    soft: false, chip: '', cost: 0, falls: [], lastError: '',
+    quiet: quietDefault(), ssCap: 2, recovering: false, drawErrors: 0,
+  };
+  const sState = {
+    vert: null, vao: null, programs: new Map(), targets: new Map(), pickFbo: null, pickTex: null,
+    parallel: null, timer: null, queries: [], slow: 0, timerSeq: 0,
+    timerId: null, retryCount: 0, listeners: new Set(), lastAnnounced: '',
+    detach: null, settleTimer: null,
+  };
+  const livePaintStates = new Set();
+
+  function drawReady() {
+    if (!studio.up || studio.off || !studio.gl || studio.gl.isContextLost()) return false;
+    const m = sState.programs.get('march'), c = sState.programs.get('compose');
+    return !!(m && m.ready && c && c.ready);
+  }
+  function settledNow() {
+    if (studio.off || studio.unavailable) return true;
+    if (!studio.up || studio.lost) return false;
+    for (const q of sState.programs.values()) if (!q.ready && !q.bad) return false;
+    return true;
+  }
+  function plainNow() { return studio.off || !studio.up || !drawReady(); }
+  function stateNow() {
+    if (studio.off) return studio.unavailable ? 'unavailable' : 'disabled';
+    if (studio.unavailable) return 'unavailable';
+    if (studio.lost || (!studio.up && studio.gl)) return 'lost';
+    if (!studio.up || !drawReady()) return studio.recovering ? 'recovering' : 'compiling';
+    return 'webgl';
+  }
+  function snapshot() {
+    return {
+      state: stateNow(), plain: plainNow(), settled: settledNow(), up: studio.up, off: studio.off,
+      lost: studio.lost, unavailable: studio.unavailable, soft: studio.soft, cost: studio.cost,
+      timed: !!sState.timer, chip: studio.chip, falls: studio.falls.length, lastError: studio.lastError,
+      recovering: studio.recovering, quietMs: studio.quiet, ssCap: studio.ssCap,
+    };
+  }
+  function emit(force) {
+    const snap = snapshot();
+    if (!force && snap.state === sState.lastAnnounced) return;
+    sState.lastAnnounced = snap.state;
+    for (const fn of Array.from(sState.listeners)) {
+      try { fn(snap); } catch (e) { /* a listener must never break drawing */ }
     }
-    const march = program(MARCH);
-    const compose = program(COMPOSE);
-    const pickProg = program(PICK);
-    const vao = gl.createVertexArray();
-    const fbo = gl.createFramebuffer();
-    const tex = [gl.createTexture(), gl.createTexture()];
-    const flat = gl.createTexture(); // composed picture before it is averaged down
-    const flatFbo = gl.createFramebuffer();
-    // One-ray picking target: two 1x1 RGBA8 attachments (position pair, then z / part / hit).
-    const pickFbo = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, pickFbo);
-    const pickTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, pickTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 4, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, pickTex, 0);
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    // Paint storage is dynamic RGBA32F: marks (two texels each), per-cell heads and linked-list links.
-    // They are rebuilt/re-uploaded only when the paint object or its marks array changes, or when a
-    // larger anti-alias margin needs a wider spatial index. Steady frames only read the textures.
-    const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-    const marksTex = gl.createTexture(), headsTex = gl.createTexture(), linksTex = gl.createTexture();
-    let marksData = new Float32Array(PAINT_MARK_W * 4);
+  }
+
+  // Per-renderer paint textures live in the shared context and are rebuilt after a context restore.
+  function ensurePaintTextures(ps) {
+    const gl = studio.gl;
+    if (!gl) return;
+    if (ps.marksTex && !ps.texDirty) return;
+    livePaintStates.add(ps);
+    ps.marksTex = gl.createTexture(); ps.headsTex = gl.createTexture(); ps.linksTex = gl.createTexture();
     const initFloatTex = (t, w, h, data) => {
       gl.bindTexture(gl.TEXTURE_2D, t);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, data);
       for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
     };
-    gl.activeTexture(gl.TEXTURE2); initFloatTex(marksTex, PAINT_MARK_W, 1, marksData);
-    gl.activeTexture(gl.TEXTURE3); initFloatTex(headsTex, PAINT_HEAD_W, PAINT_HEAD_H, new Float32Array(PAINT_HEAD_TEXELS * 4));
-    gl.activeTexture(gl.TEXTURE4); initFloatTex(linksTex, PAINT_LINK_W, 1, new Float32Array(PAINT_LINK_W * 4));
-    gl.useProgram(march.p);
-    gl.uniform1i(march.u('uMarks'), 2);
-    gl.uniform1i(march.u('uPaintHeads'), 3);
-    gl.uniform1i(march.u('uPaintLinks'), 4);
+    gl.activeTexture(gl.TEXTURE2); initFloatTex(ps.marksTex, PAINT_MARK_W, 1, ps.marksData);
+    gl.activeTexture(gl.TEXTURE3); initFloatTex(ps.headsTex, PAINT_HEAD_W, PAINT_HEAD_H, new Float32Array(PAINT_HEAD_TEXELS * 4));
+    gl.activeTexture(gl.TEXTURE4); initFloatTex(ps.linksTex, PAINT_LINK_W, 1, new Float32Array(PAINT_LINK_W * 4));
     gl.activeTexture(gl.TEXTURE0);
-    let marksRows = 1, linksRows = 1;
-    let paintSource = null, paintList = null, paintLen = 0, paintPlain = false, paintIndex = null, cleanMarks = [];
-    let marksCount = 0, plainOn = false;
-    let width = 0;
-    let height = 0;
+    ps.marksRows = 1; ps.linksRows = 1; ps.paintSource = undefined; ps.texDirty = false; ps.cleanMarks = [];
+  }
 
-    let ss = 0;
+  // Paint storage is dynamic RGBA32F: marks (two texels each), per-cell heads and linked-list links.
+  // Rebuilt/re-uploaded only when the paint object, its marks array, plain, or the anti-alias margin
+  // changes; steady frames only read the textures.
+  function syncPaintFor(ps, paint, aa) {
+    const gl = studio.gl;
+    if (!gl) return;
+    const maxTex = ps.maxTex || (ps.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    ensurePaintTextures(ps);
+    const src = paint && typeof paint === 'object' ? paint : null;
+    const plain = !!(src && src.plain === true);
+    const list = src && Array.isArray(src.marks) ? src.marks : null;
+    const len = list ? list.length : 0;
+    const margin = Math.max(8, Math.ceil(Math.max(0, Number.isFinite(aa) ? aa : 0) / 8) * 8);
+    if (src === ps.paintSource && list === ps.paintList && len === ps.paintLen && plain === ps.paintPlain && ps.paintIndex && ps.paintIndex.margin >= margin) return;
+    const sameList = src === ps.paintSource && list === ps.paintList && len === ps.paintLen && ps.paintIndex;
+    ps.paintSource = src; ps.paintList = list; ps.paintLen = len; ps.paintPlain = plain; ps.plainOn = plain;
+    if (sameList && ps.paintIndex.margin >= margin) return; // only plain changed
+    if (sameList) {
+      ps.paintIndex = buildPaintIndex(ps.cleanMarks, margin);
+    } else {
+      const clean = cleanPaint(paint);
+      ps.cleanMarks = clean.marks;
+      ps.marksCount = ps.cleanMarks.length;
+      const n = ps.marksCount;
+      const rows = Math.max(1, Math.ceil(n / PAINT_MARKS_PER_ROW));
+      if (rows > maxTex) throw new Error('Paint has too many marks for this WebGL texture limit');
+      const need = rows * PAINT_MARK_W * 4;
+      if (ps.marksData.length < need) ps.marksData = new Float32Array(need);
+      for (let i = 0; i < n; i++) {
+        const m = ps.cleanMarks[i], o = i * 8, erase = m[5] === 'erase', rgb = erase ? [0, 0, 0] : hex(m[5]);
+        ps.marksData[o] = m[0]; ps.marksData[o + 1] = m[1]; ps.marksData[o + 2] = m[2]; ps.marksData[o + 3] = m[3];
+        ps.marksData[o + 4] = rgb[0]; ps.marksData[o + 5] = rgb[1]; ps.marksData[o + 6] = rgb[2];
+        ps.marksData[o + 7] = erase ? -m[4] : m[4];
+      }
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, ps.marksTex);
+      const data = ps.marksData.subarray(0, rows * PAINT_MARK_W * 4);
+      if (rows > ps.marksRows) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, PAINT_MARK_W, rows, 0, gl.RGBA, gl.FLOAT, data);
+        ps.marksRows = rows;
+      } else {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PAINT_MARK_W, rows, gl.RGBA, gl.FLOAT, data);
+      }
+      ps.paintIndex = buildPaintIndex(ps.cleanMarks, margin);
+    }
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, ps.headsTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PAINT_HEAD_W, PAINT_HEAD_H, gl.RGBA, gl.FLOAT, ps.paintIndex.heads);
+    const rows = Math.max(1, Math.ceil(ps.paintIndex.linkCount / PAINT_LINK_W));
+    if (rows > maxTex) throw new Error('Paint spatial index is too large for this WebGL texture limit');
+    const links = ps.paintIndex.links.length >= rows * PAINT_LINK_W * 4 ? ps.paintIndex.links.subarray(0, rows * PAINT_LINK_W * 4) : new Float32Array(rows * PAINT_LINK_W * 4);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, ps.linksTex);
+    if (rows > ps.linksRows) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, PAINT_LINK_W, rows, 0, gl.RGBA, gl.FLOAT, links);
+      ps.linksRows = rows;
+    } else {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PAINT_LINK_W, rows, gl.RGBA, gl.FLOAT, links);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+  }
 
-    function resize(w, h, k) {
-      if (w === width && h === height && k === ss) return;
-      if (w !== width || h !== height) { canvas.width = w; canvas.height = h; }
-      width = w;
-      height = h;
-      ss = k;
-      const attach = (t, slot) => {
-        gl.bindTexture(gl.TEXTURE_2D, t);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w * k, h * k, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + slot, gl.TEXTURE_2D, t, 0);
-      };
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-      tex.forEach(attach);
-      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, flatFbo);
-      attach(flat, 0);
+  // Render targets are cached per size and super-sampling factor, so a steady frame reuses its FBOs.
+  function makeTarget(w, h, k) {
+    const gl = studio.gl, pw = w * k, ph = h * k;
+    const mkTex = (slot, fbo) => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, pw, ph, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + slot, gl.TEXTURE_2D, t, 0);
+      return t;
+    };
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    const tex = [mkTex(0, fbo), mkTex(1, fbo)];
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    const flatFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, flatFbo);
+    const flat = mkTex(0, flatFbo);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    const flatComplete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (!complete || !flatComplete) throw new Error('Incomplete WebGL framebuffer');
+    return { w, h, k, fbo, tex, flat, flatFbo, lastUsed: nowMs() };
+  }
+
+  function targetFor(w, h, k) {
+    const key = w + 'x' + h + '@' + k;
+    let t = sState.targets.get(key);
+    if (t) { t.lastUsed = nowMs(); return t; }
+    if (sState.targets.size >= 8) {
+      let oldestKey = null, oldest = Infinity;
+      for (const [kk, vv] of sState.targets) if (vv.lastUsed < oldest) { oldest = vv.lastUsed; oldestKey = kk; }
+      const old = sState.targets.get(oldestKey);
+      if (old) { deleteTarget(old); sState.targets.delete(oldestKey); }
+    }
+    t = makeTarget(w, h, k);
+    sState.targets.set(key, t);
+    return t;
+  }
+
+  function deleteTarget(t) {
+    const gl = studio.gl;
+    if (!gl || gl.isContextLost()) return;
+    for (const tx of t.tex) gl.deleteTexture(tx);
+    gl.deleteTexture(t.flat);
+    gl.deleteFramebuffer(t.fbo); gl.deleteFramebuffer(t.flatFbo);
+  }
+
+  function releaseGpuResources() {
+    const gl = studio.gl;
+    if (gl && !gl.isContextLost()) {
+      for (const q of sState.programs.values()) {
+        if (q.p) gl.deleteProgram(q.p);
+        if (q.f) gl.deleteShader(q.f);
+      }
+      if (sState.vert) gl.deleteShader(sState.vert);
+      if (sState.vao) gl.deleteVertexArray(sState.vao);
+      for (const t of sState.targets.values()) deleteTarget(t);
+      if (sState.pickFbo) gl.deleteFramebuffer(sState.pickFbo);
+      if (sState.pickTex) gl.deleteTexture(sState.pickTex);
+      for (const qq of sState.queries) gl.deleteQuery(qq.q);
+    }
+    sState.programs = new Map(); sState.targets = new Map(); sState.queries = [];
+    sState.vert = null; sState.vao = null; sState.pickFbo = null; sState.pickTex = null;
+    for (const ps of livePaintStates) { ps.texDirty = true; ps.maxTex = 0; }
+  }
+
+  function earHangOf(shape) {
+    const h = shape.earHang || shape.earRest;
+    if (h && h.length >= 3) return h;
+    return shape.earL ? [shape.earL[0] - shape.ear[0], shape.earL[1] - shape.ear[1], shape.earL[2] - shape.ear[2]] : [0, -1, 0];
+  }
+
+  // Geometry uniforms shared by drawing and picking, so both run map() on the same pose.
+  function geomUniforms(P, shape, coat) {
+    const gl = studio.gl;
+    gl.uniform4fv(P.u('uA'), shape.a);
+    gl.uniform4fv(P.u('uB'), shape.b);
+    gl.uniform3fv(P.u('uHead'), shape.head);
+    gl.uniform3fv(P.u('uSkull'), shape.skull);
+    gl.uniformMatrix3fv(P.u('uHeadInv'), false, shape.headInv);
+    gl.uniform3fv(P.u('uEarL'), shape.earL);
+    gl.uniform3fv(P.u('uEarR'), shape.earR);
+    gl.uniform3fv(P.u('uEarHang'), earHangOf(shape));
+    gl.uniform4fv(P.u('uSnout'), shape.snout);
+    gl.uniform4fv(P.u('uMood'), shape.mood);
+    gl.uniform3fv(P.u('uMelt'), shape.melt);
+    gl.uniform1f(P.u('uFluff'), coat.fluff || 0);
+    gl.uniform3fv(P.u('uEarFlat'), shape.earFlat);
+    gl.uniform1f(P.u('uRump'), shape.rump);
+    gl.uniform4fv(P.u('uPuff'), shape.puff);
+    gl.uniform3fv(P.u('uBead'), [coat.bead || 1, coat.smile === undefined ? 1 : coat.smile, coat.noseAt || -0.3]);
+    for (const [n, v] of [['uFwd', shape.fwd], ['uSide', shape.side], ['uUp', shape.up]]) gl.uniform3fv(P.u(n), v);
+    gl.uniform4fv(P.u('uEarShape'), shape.earShape);
+    gl.uniform4fv(P.u('uCheek'), shape.cheek);
+    gl.uniform3fv(P.u('uEarRoot'), shape.ear);
+  }
+
+  function beginProgram(key, frag) {
+    const gl = studio.gl;
+    const q = { key, p: gl.createProgram(), f: gl.createShader(gl.FRAGMENT_SHADER), ready: false, bad: false, at: {} };
+    gl.shaderSource(q.f, frag); gl.compileShader(q.f);
+    gl.attachShader(q.p, sState.vert); gl.attachShader(q.p, q.f);
+    gl.linkProgram(q.p);
+    q.u = (n) => (n in q.at ? q.at[n] : (q.at[n] = gl.getUniformLocation(q.p, n)));
+    sState.programs.set(key, q);
+    return q;
+  }
+
+  // Compile and link are polled instead of blocked on, so a slow driver never stalls a frame.
+  function program(key, frag, critical = true) {
+    if (!studio.up || studio.off || !studio.gl) return null;
+    let q = sState.programs.get(key);
+    if (!q) q = beginProgram(key, frag);
+    const gl = studio.gl;
+    if (!q.ready && !q.bad && !gl.isContextLost()) {
+      if (sState.parallel && !gl.getProgramParameter(q.p, sState.parallel.COMPLETION_STATUS_KHR)) return q;
+      if (gl.getProgramParameter(q.p, gl.LINK_STATUS)) q.ready = true;
+      else {
+        q.bad = true;
+        const log = (gl.getShaderInfoLog(q.f) || '') + ' ' + (gl.getProgramInfoLog(q.p) || '');
+        studio.lastError = key + ' program: ' + log.trim();
+        try { console.error('CatRender shader failed:', studio.lastError); } catch (e) { /* ignore */ }
+        if (critical) failStudio('shader: ' + studio.lastError);
+      }
+    }
+    return q;
+  }
+
+  // beginContext() only starts the warm-up compile; with KHR_parallel_shader_compile the link is still
+  // in flight there, so the frame path polls it and flips ready. Without this a driver that never
+  // finishes inside the create() call would stay on the 2D fallback forever.
+  function pollPrograms() {
+    const gl = studio.gl;
+    if (!gl || !studio.up || studio.off || gl.isContextLost()) return;
+    const m = sState.programs.get('march'), c = sState.programs.get('compose'), k = sState.programs.get('pick');
+    if (m && m.ready && c && c.ready && k && (k.ready || k.bad)) return;
+    program('march', MARCH, true);
+    program('compose', COMPOSE, true);
+    // pick() used to compile this lazily on the first click, so that click ran before the link
+    // finished and returned null. Warm it with the others; a bad pick shader must not fail the studio.
+    program('pick', PICK, false);
+  }
+
+  // Measures the draw pass with EXT_disjoint_timer_query_webgl2 where it exists and, when the GPU is
+  // too slow per megapixel, drops super-sampling for good (ssCap) instead of guessing from the chip.
+  function clocked(points, draw) {
+    const gl = studio.gl, ext = sState.timer;
+    if (ext) {
+      while (sState.queries.length) {
+        const first = sState.queries[0];
+        if (!gl.getQueryParameter(first.q, gl.QUERY_RESULT_AVAILABLE)) break;
+        sState.queries.shift();
+        const disjoint = gl.getParameter(ext.GPU_DISJOINT_EXT);
+        const ns = gl.getQueryParameter(first.q, gl.QUERY_RESULT);
+        gl.deleteQuery(first.q);
+        // A small canvas (~100x100, 0.04 Mpx) spends most of its pass on fixed per-call overhead, so
+        // normalising to ms/Mpx reports hundreds of ms/Mpx on a fast GPU and would disable
+        // super-sampling for good. Only judge cost where the per-pixel term dominates; tiny targets
+        // keep ssCap and fall back to the software-renderer check instead.
+        if (!disjoint && ns > 0 && first.points > 0 && !gl.isContextLost() && first.points / 1e6 >= COST_MIN_MPX) {
+          const sample = (ns / 1e6) / (first.points / 1e6); // milliseconds per megapixel
+          studio.cost = studio.cost > 0 ? studio.cost * 0.75 + sample * 0.25 : sample;
+          sState.slow = studio.cost > COST_SS_LIMIT ? sState.slow + 1 : Math.max(0, sState.slow - 1);
+          if (sState.slow >= 4 && studio.ssCap > 1) { studio.ssCap = 1; emit(true); }
+        }
+      }
+    }
+    const canQuery = !!ext && sState.queries.length < 4 && (sState.timerSeq++ % 4 === 0);
+    const q = canQuery ? gl.createQuery() : null;
+    if (q) gl.beginQuery(ext.TIME_ELAPSED_EXT, q);
+    draw();
+    if (q) { gl.endQuery(ext.TIME_ELAPSED_EXT); sState.queries.push({ q, points }); }
+  }
+
+  function beginContext() {
+    const gl = studio.gl;
+    if (!gl || gl.isContextLost()) return false;
+    const about = gl.getExtension('WEBGL_debug_renderer_info');
+    studio.chip = about ? String(gl.getParameter(about.UNMASKED_RENDERER_WEBGL)) : '';
+    studio.soft = /swiftshader|llvmpipe|basic render|software/i.test(studio.chip);
+    studio.off = false; studio.unavailable = false; studio.lost = false; studio.up = true;
+    sState.parallel = gl.getExtension('KHR_parallel_shader_compile');
+    sState.timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    sState.slow = 0; studio.cost = 0; studio.drawErrors = 0;
+    sState.vao = gl.createVertexArray();
+    sState.vert = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(sState.vert, VERT); gl.compileShader(sState.vert);
+    // One-ray picking target: a 4x1 RGBA8 attachment read back with readPixels.
+    sState.pickFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sState.pickFbo);
+    sState.pickTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, sState.pickTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 4, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sState.pickTex, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    program('march', MARCH, true); // warm the shared compile once per context
+    program('compose', COMPOSE, true);
+    program('pick', PICK, false); // same warm-up for the picking program, so the first click hits
+    studio.recovering = true;
+    for (const ps of livePaintStates) { ps.texDirty = true; ps.maxTex = 0; }
+    emit(true);
+    return !studio.off;
+  }
+
+  function detachOldCanvas() {
+    if (sState.timerId) { clearTimeout(sState.timerId); sState.timerId = null; }
+    if (sState.detach) { try { sState.detach(); } catch (e) { /* ignore */ } sState.detach = null; }
+    if (sState.settleTimer) { clearTimeout(sState.settleTimer); sState.settleTimer = null; }
+  }
+
+  function openStudio() {
+    if (typeof document === 'undefined') return false;
+    if (studio.gl || studio.off) return studio.up;
+    detachOldCanvas();
+    releaseGpuResources();
+    const cv = document.createElement('canvas');
+    cv.width = 1; cv.height = 1;
+    let gl = null;
+    try { gl = cv.getContext('webgl2', GL_OPTS); } catch (e) { gl = null; }
+    if (!gl) {
+      studio.gl = null; studio.canvas = null; studio.up = false; studio.lost = false; studio.unavailable = true;
+      studio.recovering = false; studio.lastError = 'WebGL2 is not available';
+      emit(true);
+      return false;
+    }
+    const onLost = (e) => {
+      if (e && e.preventDefault) e.preventDefault(); // keep the context restorable
+      if (studio.canvas !== cv || studio.lost || studio.off) return;
+      studio.up = false; studio.lost = true; studio.recovering = true; studio.unavailable = false;
+      const now = nowMs();
+      studio.falls = studio.falls.filter((t) => now - t < LOSS_WINDOW).concat(now);
+      releaseGpuResources();
+      for (const ps of livePaintStates) { ps.texDirty = true; ps.maxTex = 0; }
+      if (studio.falls.length >= MAX_FALLS) {
+        studio.off = true; studio.lost = false; studio.recovering = false;
+        studio.lastError = 'WebGL2 context lost ' + MAX_FALLS + ' times; staying on the 2D fallback';
+        emit(true);
+        return;
+      }
+      // Wait before touching the context again: restoring inside the lost handler is unreliable.
+      sState.timerId = setTimeout(() => {
+        sState.timerId = null;
+        if (studio.off || !studio.lost) return;
+        const old = studio.gl;
+        if (old && !old.isContextLost()) { releaseGpuResources(); if (beginContext()) return; }
+        studio.canvas = null; studio.gl = null; studio.lost = false;
+        detachOldCanvas();
+        if (openStudio()) return;
+        scheduleUnavailableRetry();
+      }, studio.quiet);
+      emit(true);
+    };
+    const onRestored = () => {
+      if (studio.canvas !== cv || studio.off) return;
+      if (sState.timerId) { clearTimeout(sState.timerId); sState.timerId = null; }
+      releaseGpuResources();
+      beginContext();
+      emit(true);
+    };
+    cv.addEventListener('webglcontextlost', onLost, false);
+    cv.addEventListener('webglcontextrestored', onRestored, false);
+    sState.detach = () => { cv.removeEventListener('webglcontextlost', onLost); cv.removeEventListener('webglcontextrestored', onRestored); };
+    studio.canvas = cv; studio.gl = gl;
+    beginContext();
+    return true;
+  }
+
+  function scheduleUnavailableRetry() {
+    if (sState.timerId || studio.off) return;
+    if (sState.retryCount >= 3) return;
+    const delays = [1500, 5000, 15000];
+    const d = delays[sState.retryCount++];
+    studio.recovering = true;
+    emit(true);
+    sState.timerId = setTimeout(() => {
+      sState.timerId = null;
+      if (studio.off) return;
+      studio.unavailable = false;
+      if (openStudio()) { studio.recovering = true; emit(true); return; }
+      scheduleUnavailableRetry();
+    }, d);
+  }
+
+  function ensureStudio() {
+    if (studio.off || studio.up || studio.lost) return;
+    if (studio.gl) return;
+    const ok = openStudio();
+    if (!ok && !sState.timerId) scheduleUnavailableRetry();
+  }
+
+  function failStudio(reason) {
+    studio.lastError = String(reason || 'WebGL2 error');
+    try { console.error('CatRender stopped using WebGL:', studio.lastError); } catch (e) { /* ignore */ }
+    studio.off = true; studio.up = false; studio.lost = false; studio.recovering = false;
+    if (sState.timerId) { clearTimeout(sState.timerId); sState.timerId = null; }
+    emit(true);
+  }
+
+  // ---- independent 2D cat --------------------------------------------------
+  // Fallback and recovery frames only. Built from the pose capsules and the coat's own colours, so it
+  // needs no WebGL at all and reads nothing from the shaders above.
+  function drawSimple(canvas, g, C, shape, ppu, fx, fy, ground) {
+    if (!g) return;
+    const TAU = Math.PI * 2, ox = VIEW.left * ppu + (fx || 0), oy = VIEW.up * ppu + (fy || 0);
+    const X = (x) => x * ppu + ox, Y = (y) => -y * ppu + oy;
+    const col = (v, fb) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : fb);
+    const fur = col(C.fur, '#8f8b86'), edge = col(C.edge, '#fbfaf6'), rim = col(C.rim, fur);
+    const pale = col(C.pale, fur), accent = col(C.accent, fur), third = col(C.third, fur);
+    const stripe = col(C.stripe, accent), noseCol = col(C.nose, '#2a2022');
+    const innerCol = col(C.inner, accent), blush = col(C.blush, fur);
+    const iris1 = col(C.eye, '#e5b341'), iris2 = col(C.eye2, iris1);
+    const lwEdge = 2 * (2.8 + (C.line ? C.seam || 1.05 : 0)) + 1.2;
+    const kind = Number.isFinite(C.kind) ? Math.round(C.kind) : 0;
+    const dogCoat = kind === 30 || kind === 31 || kind === 32;
+    const floppy = !!(shape.earFlat && shape.earFlat[0] > 0);
+    const muzzleCol = dogCoat && kind !== 30 ? fur : pale;
+    const bellyCol = dogCoat && kind !== 30 ? fur : pale;
+    const earCol = kind === 31 ? third : dogCoat ? accent : fur;
+    const sn = shape.snout || [0, 0, 0, 1];
+    const a = shape.a, b = shape.b;
+
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    if (ground > 0) {
+      g.fillStyle = 'rgba(38,30,24,' + (0.13 * Math.min(1, ground)).toFixed(3) + ')';
+      g.beginPath(); g.ellipse(X(2), Y(1.5), 42 * ppu, 6.5 * ppu, 0, 0, TAU); g.fill();
+    }
+    // Work in view units (y up); the negative y scale puts it on the 2D canvas.
+    g.setTransform(ppu, 0, 0, -ppu, ox, oy);
+    g.lineJoin = 'round'; g.lineCap = 'round';
+
+    const capsulePath = (x0, y0, r0, x1, y1, r1) => {
+      const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy);
+      if (len < 1e-4) { g.beginPath(); g.arc(x0, y0, Math.max(0.05, r0, r1), 0, TAU); return; }
+      const ang = Math.atan2(dy, dx), beta = Math.acos(Math.max(-1, Math.min(1, (r0 - r1) / len)));
+      g.beginPath();
+      g.arc(x1, y1, Math.max(0.05, r1), ang - beta, ang + beta, false);
+      g.arc(x0, y0, Math.max(0.05, r0), ang + beta, ang - beta + TAU, false);
+      g.closePath();
+    };
+    const paintCapsule = (p0, p1, fill, edgeWidth) => {
+      capsulePath(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]);
+      g.fillStyle = fill; g.fill();
+      if (edgeWidth !== 0) { g.strokeStyle = edge; g.lineWidth = edgeWidth || lwEdge; g.stroke(); }
+    };
+    const at = (arr, i) => [arr[i * 4], arr[i * 4 + 1], arr[i * 4 + 2], arr[i * 4 + 3]];
+
+    // Coarse groups drawn back to front by view depth (the camera sits at +z).
+    const groups = [];
+    const tail = [];
+    for (let i = 14; i < 22; i++) {
+      const p = at(a, i), q = at(b, i);
+      tail.push({ z: (p[2] + q[2]) * 0.5, p, q, tip: i === 21 });
+    }
+    tail.sort((u, v) => u.z - v.z);
+    groups.push({
+      z: tail.reduce((s, t) => s + t.z, 0) / Math.max(1, tail.length),
+      draw() {
+        for (const t of tail) {
+          const tc = kind === 32 ? (t.tip ? fur : third)
+            : t.tip && (C.kind === 1 || kind === 30) ? (C.kind === 1 ? stripe : pale) : fur;
+          paintCapsule(t.p, t.q, tc);
+        }
+      },
+    });
+    for (const idx of [[2, 3, 4], [5, 6, 7], [8, 9, 10], [11, 12, 13]]) {
+      const bones = idx.map((i) => [at(a, i), at(b, i)]);
+      const zz = bones.reduce((s, bb) => s + bb[0][2] + bb[1][2], 0) / 6;
+      const legBase = dogCoat ? fur : (idx[0] === 8 || idx[0] === 11 ? third : fur);
+      groups.push({
+        z: zz,
+        draw() {
+          for (let bi = 0; bi < bones.length; bi++) {
+            const [p, q] = bones[bi];
+            const fill = bi === 2 && kind === 30 ? pale : bi === 2 && kind === 31 ? accent : legBase;
+            paintCapsule(p, q, fill);
+          }
+        },
+      });
     }
 
-    function syncPaint(paint, aa) {
-      const src = paint && typeof paint === 'object' ? paint : null;
-      const plain = !!(src && src.plain === true);
-      const list = src && Array.isArray(src.marks) ? src.marks : null;
-      const len = list ? list.length : 0;
-      const margin = Math.max(8, Math.ceil(Math.max(0, Number.isFinite(aa) ? aa : 0) / 8) * 8);
-      if (src === paintSource && list === paintList && len === paintLen && plain === paintPlain && paintIndex && paintIndex.margin >= margin) return;
-      const sameList = src === paintSource && list === paintList && len === paintLen && paintIndex;
-      paintSource = src; paintList = list; paintLen = len; paintPlain = plain; plainOn = plain;
-      if (sameList && paintIndex.margin >= margin) return; // only plain changed
-      if (sameList) {
-        paintIndex = buildPaintIndex(cleanMarks, margin);
-      } else {
-        const clean = cleanPaint(paint);
-        cleanMarks = clean.marks;
-        marksCount = cleanMarks.length;
-        const n = marksCount;
-        const rows = Math.max(1, Math.ceil(n / PAINT_MARKS_PER_ROW));
-        if (rows > maxTex) throw new Error('Paint has too many marks for this WebGL texture limit');
-        const need = rows * PAINT_MARK_W * 4;
-        if (marksData.length < need) marksData = new Float32Array(need);
-        for (let i = 0; i < n; i++) {
-          const m = cleanMarks[i], o = i * 8, erase = m[5] === 'erase', rgb = erase ? [0, 0, 0] : hex(m[5]);
-          marksData[o] = m[0]; marksData[o + 1] = m[1]; marksData[o + 2] = m[2]; marksData[o + 3] = m[3];
-          marksData[o + 4] = rgb[0]; marksData[o + 5] = rgb[1]; marksData[o + 6] = rgb[2];
-          marksData[o + 7] = erase ? -m[4] : m[4];
+    // Head: onHead(e_i) - head are the head's local axes in view space; project the skull ellipsoid.
+    const hp = shape.onHead([0, 0, 0]);
+    const eX = shape.onHead([1, 0, 0]), eY = shape.onHead([0, 1, 0]), eZ = shape.onHead([0, 0, 1]);
+    const ux = [eX[0] - hp[0], eX[1] - hp[1], eX[2] - hp[2]];
+    const uy = [eY[0] - hp[0], eY[1] - hp[1], eY[2] - hp[2]];
+    const uz = [eZ[0] - hp[0], eZ[1] - hp[1], eZ[2] - hp[2]];
+    const localToView = (v) => [
+      ux[0] * v[0] + uy[0] * v[1] + uz[0] * v[2],
+      ux[1] * v[0] + uy[1] * v[1] + uz[1] * v[2],
+      ux[2] * v[0] + uy[2] * v[1] + uz[2] * v[2],
+    ];
+    const skull = shape.skull;
+    const cX = [ux[0] * skull[0], ux[1] * skull[0]], cY = [uy[0] * skull[1], uy[1] * skull[1]], cZ = [uz[0] * skull[2], uz[1] * skull[2]];
+    const sxx = cX[0] * cX[0] + cY[0] * cY[0] + cZ[0] * cZ[0];
+    const syy = cX[1] * cX[1] + cY[1] * cY[1] + cZ[1] * cZ[1];
+    const sxy = cX[0] * cX[1] + cY[0] * cY[1] + cZ[0] * cZ[1];
+    const mid = (sxx + syy) * 0.5, det = Math.hypot((sxx - syy) * 0.5, sxy);
+    const erx = Math.sqrt(Math.max(1, mid + det)), ery = Math.sqrt(Math.max(1, mid - det));
+    const erot = -Math.atan2(2 * sxy, sxx - syy) * 0.5; // y is flipped on the canvas
+
+    groups.push({
+      z: (a[0] + b[0] + a[1] + b[1]) * 0.25,
+      draw() {
+        paintCapsule(at(a, 0), at(b, 0), fur);
+        paintCapsule(at(a, 1), at(b, 1), fur);
+        if (kind === 32) { // black saddle across the back, safely inside the white torso edge
+          const c0 = at(a, 0), c1 = at(b, 0), rr = Math.max(1, Math.min(c0[3], c1[3]));
+          const up = shape.up || [0, 1, 0], ul = Math.hypot(up[0], up[1]) || 1;
+          const mx = (c0[0] + c1[0]) * 0.5 + up[0] / ul * rr * 0.36;
+          const my = (c0[1] + c1[1]) * 0.5 + up[1] / ul * rr * 0.36;
+          const along = Math.hypot(c1[0] - c0[0], c1[1] - c0[1]);
+          g.save(); g.fillStyle = third; g.beginPath();
+          g.ellipse(mx, my, Math.max(0.2, Math.min(along * 0.45, rr * 0.82)), rr * 0.42,
+            Math.atan2(c1[1] - c0[1], c1[0] - c0[0]), 0, Math.PI * 2);
+          g.fill(); g.restore();
         }
-        gl.activeTexture(gl.TEXTURE2);
-        gl.bindTexture(gl.TEXTURE_2D, marksTex);
-        const data = marksData.subarray(0, rows * PAINT_MARK_W * 4);
-        if (rows > marksRows) {
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, PAINT_MARK_W, rows, 0, gl.RGBA, gl.FLOAT, data);
-          marksRows = rows;
+        if (C.belly !== false && a[88] !== undefined) paintCapsule(at(a, 22), at(b, 22), bellyCol, 0);
+        if (C.kind === 1 && C.accent) { // one soft saddle so a tabby still reads as one
+          const c0 = at(a, 0);
+          g.save(); g.globalAlpha = 0.35; g.fillStyle = accent;
+          g.beginPath(); g.ellipse((c0[0] + at(b, 0)[0]) / 2, (c0[1] + at(b, 0)[1]) / 2 + 3, c0[3] * 0.9, c0[3] * 0.55, 0, 0, TAU); g.fill(); g.restore();
+        }
+      },
+    });
+
+    groups.push({
+      z: hp[2],
+      draw() {
+        const root = shape.ear || [0, 0, 0];
+        const ears = [shape.earL, shape.earR].filter(Boolean)
+          .map((t) => ({ root: shape.onHead([Math.sign(t[0] || 1) * root[0], root[1], root[2]]), tip: shape.onHead(t) }))
+          .sort((u, v) => u.root[2] - v.root[2]);
+        const er = shape.earShape ? shape.earShape[0] : 8, et = shape.earShape ? shape.earShape[1] : 1.8;
+        const nearEar = e => floppy && (e.root[2] + e.tip[2]) * .5 > hp[2];
+        const drawEar = e => {
+          paintCapsule([e.root[0], e.root[1], Math.max(2.4, er * 0.9)], [e.tip[0], e.tip[1], Math.max(0.9, et * 1.15)], earCol);
+        };
+        for (const e of ears) if (!nearEar(e)) drawEar(e);
+        if (!floppy && shape.fwd[2] > -0.1 && innerCol) {
+          g.save(); g.globalAlpha = 0.75;
+          for (const e of ears) {
+            const i0 = [e.root[0] + (e.tip[0] - e.root[0]) * 0.22, e.root[1] + (e.tip[1] - e.root[1]) * 0.22];
+            const i1 = [e.root[0] + (e.tip[0] - e.root[0]) * 0.74, e.root[1] + (e.tip[1] - e.root[1]) * 0.74];
+            paintCapsule([i0[0], i0[1], Math.max(1.1, er * 0.46)], [i1[0], i1[1], Math.max(0.5, et * 0.7)], innerCol, 0);
+          }
+          g.restore();
+        }
+        g.beginPath(); g.ellipse(hp[0], hp[1], erx, ery, erot, 0, TAU);
+        g.fillStyle = fur; g.fill();
+        if (dogCoat) {
+          const viewFront = localToView([0, 0, 1])[2], frontSign = viewFront >= 0 ? 1 : -1;
+          const patch = (cx, cy, rx, ry, fill) => {
+            g.save(); g.beginPath(); g.ellipse(hp[0], hp[1], erx, ery, erot, 0, TAU); g.clip();
+            g.beginPath();
+            for (let i = 0; i <= 28; i++) {
+              const t = i / 28 * Math.PI * 2, nx = cx + rx * Math.cos(t), ny = cy + ry * Math.sin(t);
+              const nz = frontSign * Math.sqrt(Math.max(0.015, 1 - nx * nx - ny * ny));
+              const v = shape.onHead([nx * skull[0], ny * skull[1], nz * skull[2]]);
+              if (i === 0) g.moveTo(v[0], v[1]); else g.lineTo(v[0], v[1]);
+            }
+            g.closePath(); g.fillStyle = fill; g.fill(); g.restore();
+          };
+          if (kind === 32 && Math.abs(viewFront) > 0.06) {
+            patch(0.37, 0.18, 0.28, 0.36, accent); patch(-0.37, 0.18, 0.28, 0.36, accent);
+          } else if (kind === 31 && viewFront > 0.05) {
+            patch(0.36, 0.29, 0.17, 0.085, accent); patch(-0.36, 0.29, 0.17, 0.085, accent);
+          }
+        }
+        g.strokeStyle = edge; g.lineWidth = lwEdge; g.stroke();
+        for (const e of ears) if (nearEar(e)) drawEar(e);
+        if (sn[2] > 0.5) { // muzzle, in head-local space but not turned with the head
+          const mc = shape.onHead([0, sn[0], sn[1] * 0.62]);
+          g.beginPath(); g.ellipse(mc[0], mc[1], sn[2] * 1.1, sn[2] * 0.95, 0, 0, TAU);
+          g.fillStyle = muzzleCol; g.fill(); g.strokeStyle = edge; g.lineWidth = lwEdge * 0.8; g.stroke();
+        }
+
+        // Features are inked in device pixels, anchored at projected skull points.
+        g.save();
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        const frontOf = (localP, localN) => {
+          const nd = localToView(localN), nl = Math.hypot(nd[0], nd[1], nd[2]) || 1;
+          const p = shape.onHead(localP);
+          return { x: X(p[0]), y: Y(p[1]), nx: nd[0] / nl, ny: nd[1] / nl, nz: nd[2] / nl };
+        };
+        const eyeAt = shape.eyeAt || [0.4, -0.1], look = C.look || [0, 0.74, 1];
+        const open = shape.eye[0], mode = shape.eye[3] || 0, blink = Math.max(0.2, open);
+        const mood = shape.mood ? shape.mood[3] || 0 : 0;
+        const R = 4.4 * (look[2] || 1) * (1 + 0.24 * mood) * ppu;
+        if (C.blush) {
+          g.save(); g.globalAlpha = C.blushed || 0.3; g.fillStyle = blush;
+          for (const s of [-1, 1]) {
+            const az = (eyeAt[0] + 0.29) * s + shape.eye[1] * 0.6, el = eyeAt[1] - 0.3;
+            const nx = Math.sin(az) * Math.cos(el), ny = Math.sin(el), nz = Math.cos(az) * Math.cos(el);
+            const f = frontOf([nx * skull[0], ny * skull[1], nz * skull[2]], [nx, ny, nz]);
+            if (f.nz <= 0.05) continue;
+            g.beginPath(); g.ellipse(f.x, f.y, 5.8 * ppu, 3.6 * ppu, 0, 0, TAU); g.fill();
+          }
+          g.restore();
+        }
+        for (const s of [-1, 1]) {
+          const az = eyeAt[0] * s + shape.eye[1], el = eyeAt[1] + shape.eye[2];
+          const nx = Math.sin(az) * Math.cos(el), ny = Math.sin(el), nz = Math.cos(az) * Math.cos(el);
+          const f = frontOf([nx * skull[0], ny * skull[1], nz * skull[2]], [nx, ny, nz]);
+          if (f.nz <= 0.04) continue;
+          const iris = s < 0 ? iris2 : iris1;
+          const rx = R * Math.max(0.24, Math.min(1, f.nz * 1.25)), ry = R;
+          if (mode > 2.5) { // a happy X
+            g.strokeStyle = iris; g.lineWidth = Math.max(1.5, 1.6 * ppu);
+            const d = R * 0.72;
+            g.beginPath(); g.moveTo(f.x - d, f.y - d); g.lineTo(f.x + d, f.y + d); g.moveTo(f.x + d, f.y - d); g.lineTo(f.x - d, f.y + d); g.stroke();
+          } else if (mode > 1.5) { // dizzy spiral
+            g.strokeStyle = iris; g.lineWidth = Math.max(1.2, 1.3 * ppu);
+            g.beginPath();
+            for (let t = 0; t <= Math.PI * 4.5; t += 0.3) {
+              const rr = R * 1.2 * (t / (Math.PI * 4.5));
+              const px = f.x + Math.cos(t) * rr, py = f.y + Math.sin(t) * rr * (rx / R);
+              if (t === 0) g.moveTo(px, py); else g.lineTo(px, py);
+            }
+            g.stroke();
+          } else if (mode > 0.5 || open < 0.2) { // a closed lid
+            const up = mode > 0.5 ? -1 : 1;
+            g.strokeStyle = iris; g.lineWidth = Math.max(1.5, 1.7 * ppu);
+            g.beginPath(); g.moveTo(f.x - rx * 0.95, f.y + up * ry * 0.2);
+            g.quadraticCurveTo(f.x, f.y + up * ry * 1.15, f.x + rx * 0.95, f.y + up * ry * 0.2); g.stroke();
+          } else { // the ring eye: a hollow circle whose hole follows uPupil
+            const ringR = Math.max(R * 0.42, R * (0.5 + clamp01(C.pupil === undefined ? 0.5 : C.pupil)));
+            g.strokeStyle = iris; g.lineWidth = Math.max(1.4, (look[1] || 0.85) * 2 * ppu);
+            g.beginPath(); g.ellipse(f.x, f.y, ringR * (rx / R), ringR * blink * (ry / R), 0, 0, TAU); g.stroke();
+            if (open > 0.5) {
+              g.fillStyle = C.white || '#ffffff';
+              g.beginPath(); g.arc(f.x - ringR * 0.32, f.y - ringR * blink * 0.34, Math.max(0.7, ringR * 0.2), 0, TAU); g.fill();
+            }
+          }
+        }
+        let nx0 = 0, ny0 = 0, noseOk = false;
+        if (sn[2] > 0.5) {
+          const p = shape.onHead([0, sn[0] - sn[2] * 0.27, sn[1] + sn[2] * 0.9]);
+          nx0 = X(p[0]); ny0 = Y(p[1]); noseOk = localToView([0, -0.1, 1])[2] > -1;
+          if (noseOk) {
+            const bead = C.bead || 1;
+            g.fillStyle = noseCol;
+            g.beginPath(); g.ellipse(nx0, ny0, 3.6 * bead * ppu, 2.6 * bead * ppu, 0, 0, TAU); g.fill();
+          }
         } else {
-          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PAINT_MARK_W, rows, gl.RGBA, gl.FLOAT, data);
+          const az = shape.eye[1] * 0.5, el = C.noseAt === undefined ? -0.3 : C.noseAt;
+          const nx = Math.sin(az) * Math.cos(el), ny = Math.sin(el), nz = Math.cos(az) * Math.cos(el);
+          const f = frontOf([nx * skull[0], ny * skull[1], nz * skull[2]], [nx, ny, nz]);
+          noseOk = f.nz > 0.06; nx0 = f.x; ny0 = f.y;
+          if (noseOk) {
+            const ns = C.noseSize || [1, 1];
+            g.fillStyle = noseCol;
+            g.beginPath(); g.moveTo(nx0, ny0 + 1.5 * ns[1] * ppu);
+            g.lineTo(nx0 - 2.7 * ns[0] * ppu, ny0 - 1.5 * ns[1] * ppu);
+            g.lineTo(nx0 + 2.7 * ns[0] * ppu, ny0 - 1.5 * ns[1] * ppu);
+            g.closePath(); g.fill();
+          }
         }
-        paintIndex = buildPaintIndex(cleanMarks, margin);
-      }
-      gl.activeTexture(gl.TEXTURE3);
-      gl.bindTexture(gl.TEXTURE_2D, headsTex);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PAINT_HEAD_W, PAINT_HEAD_H, gl.RGBA, gl.FLOAT, paintIndex.heads);
-      const rows = Math.max(1, Math.ceil(paintIndex.linkCount / PAINT_LINK_W));
-      if (rows > maxTex) throw new Error('Paint spatial index is too large for this WebGL texture limit');
-      const links = paintIndex.links.length >= rows * PAINT_LINK_W * 4 ? paintIndex.links.subarray(0, rows * PAINT_LINK_W * 4) : new Float32Array(rows * PAINT_LINK_W * 4);
-      gl.activeTexture(gl.TEXTURE4);
-      gl.bindTexture(gl.TEXTURE_2D, linksTex);
-      if (rows > linksRows) {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, PAINT_LINK_W, rows, 0, gl.RGBA, gl.FLOAT, links);
-        linksRows = rows;
-      } else {
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PAINT_LINK_W, rows, gl.RGBA, gl.FLOAT, links);
-      }
-      gl.activeTexture(gl.TEXTURE0);
-    }
+        if (noseOk) {
+          g.strokeStyle = rim; g.globalAlpha = 0.6; g.lineWidth = Math.max(0.8, 0.8 * ppu);
+          g.beginPath(); g.moveTo(nx0 - 3.2 * ppu, ny0 + 3.2 * ppu);
+          g.quadraticCurveTo(nx0 - 1.5 * ppu, ny0 + 5 * ppu, nx0, ny0 + 3.6 * ppu);
+          g.quadraticCurveTo(nx0 + 1.5 * ppu, ny0 + 5 * ppu, nx0 + 3.2 * ppu, ny0 + 3.2 * ppu); g.stroke();
+          g.globalAlpha = 1;
+          if (shape.tongue > 0.05 || shape.face[0] > 0.2) {
+            g.fillStyle = '#f07c86';
+            g.beginPath(); g.ellipse(nx0, ny0 + 5.6 * ppu, 2.4 * ppu, (3 + 3 * shape.tongue) * ppu, 0, 0, TAU); g.fill();
+          }
+        }
+        g.restore();
+      },
+    });
 
-    // Geometry uniforms shared by drawing and picking, so both run map() on the same pose.
-    function geomUniforms(P, shape, coat) {
-      gl.uniform4fv(P.u('uA'), shape.a);
-      gl.uniform4fv(P.u('uB'), shape.b);
-      gl.uniform3fv(P.u('uHead'), shape.head);
-      gl.uniform3fv(P.u('uSkull'), shape.skull);
-      gl.uniformMatrix3fv(P.u('uHeadInv'), false, shape.headInv);
-      gl.uniform3fv(P.u('uEarL'), shape.earL);
-      gl.uniform3fv(P.u('uEarR'), shape.earR);
-      gl.uniform4fv(P.u('uSnout'), shape.snout);
-      gl.uniform4fv(P.u('uMood'), shape.mood);
-      gl.uniform3fv(P.u('uMelt'), shape.melt);
-      gl.uniform1f(P.u('uFluff'), coat.fluff || 0);
-      gl.uniform3fv(P.u('uEarFlat'), shape.earFlat);
-      gl.uniform1f(P.u('uRump'), shape.rump);
-      gl.uniform4fv(P.u('uPuff'), shape.puff);
-      gl.uniform3fv(P.u('uBead'), [coat.bead || 1, coat.smile === undefined ? 1 : coat.smile, coat.noseAt || -0.3]);
-      for (const [n, v] of [['uFwd', shape.fwd], ['uSide', shape.side], ['uUp', shape.up]]) gl.uniform3fv(P.u(n), v);
-      gl.uniform4fv(P.u('uEarShape'), shape.earShape);
-      gl.uniform4fv(P.u('uCheek'), shape.cheek);
-      gl.uniform3fv(P.u('uEarRoot'), shape.ear);
-    }
-    let lastDraw = null; // pose and camera of the last render, which is what pick() looks at
+    groups.sort((u, v) => u.z - v.z);
+    for (const gr of groups) gr.draw();
+    g.restore();
+  }
 
-    // x, y in the renderer canvas's own pixels, origin top-left. Returns null off the cat, else
-    // { part, x, y, z } with x, y, z in the local coordinates of that part (model units, -256..256).
-    const pickBuf = new Uint8Array(16);
-    function pick(x, y) {
-      if (!lastDraw || !Number.isFinite(x) || !Number.isFinite(y)) return null;
-      const px = Math.round(x), py = Math.round(y), { h, ppu, ux, uy } = lastDraw;
-      if (px < 0 || py < 0 || px >= width || py >= h) return null;
-      // The same view point the drawn pixel covered: uView.x + fragX * uView.z, written without ss.
-      const rx = ux + (px + .5) / ppu, ry = uy + (h - py - .5) / ppu;
-      gl.bindVertexArray(vao);
-      gl.disable(gl.BLEND);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, pickFbo);
-      gl.viewport(0, 0, 4, 1);
-      gl.useProgram(pickProg.p);
-      geomUniforms(pickProg, lastDraw.shape, lastDraw.coat);
-      gl.uniform2f(pickProg.u('uRay'), rx, ry);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      gl.readPixels(0, 0, 4, 1, gl.RGBA, gl.UNSIGNED_BYTE, pickBuf);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      const b = pickBuf;
-      if (b[3] !== 255) return null;
-      const dec = (hi, lo) => (hi * 256 + lo) / 65535 * 512 - 256;
-      const q = (v) => Math.round(v * 100) / 100;
-      return { part: b[12], x: q(dec(b[0], b[1])), y: q(dec(b[4], b[5])), z: q(dec(b[8], b[9])) };
+  // One draw pass into a cached target, then blitted into the bottom-left of the studio canvas.
+  function shoot(ps, C, shape, ppu, fx, fy, samples, ground, width, height) {
+    if (!drawReady()) return false;
+    const gl = studio.gl;
+    let ss = Math.max(1, Math.min(2, samples | 0 || 1));
+    if (studio.soft || studio.ssCap < 2) ss = 1;
+    const march = sState.programs.get('march'), compose = sState.programs.get('compose');
+    if (!march || !compose || !march.ready || !compose.ready) return false;
+    const t = targetFor(width, height, ss);
+    if (studio.canvas.width < width || studio.canvas.height < height) {
+      studio.canvas.width = Math.max(studio.canvas.width, width);
+      studio.canvas.height = Math.max(studio.canvas.height, height);
     }
-
-    // shape: result of CatPose.solve. ppu: device pixels per unit. fx, fy: sub-pixel shift.
-    // samples: 2 draws at double size and averages, 1 is for slow graphics chips.
-    function render(shape, ppu, fx, fy, samples = 2, ground = 1) {
-      C = coatOf(coatRef); // same id re-coated or re-installed picks up the current coat immediately
-      resize(Math.ceil((VIEW.left + VIEW.right) * ppu), Math.ceil((VIEW.up + VIEW.down) * ppu), samples);
-      gl.bindVertexArray(vao);
+    clocked(width * height * ss * ss, () => {
+      gl.bindVertexArray(sState.vao);
       gl.viewport(0, 0, width * ss, height * ss);
-      gl.disable(gl.BLEND);
+      gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.disable(gl.SCISSOR_TEST);
 
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
       gl.useProgram(march.p);
       const box = [1e3, 1e3, -1e3, -1e3], grow = (x, y, r) => { box[0] = Math.min(box[0], x - r); box[1] = Math.min(box[1], y - r); box[2] = Math.max(box[2], x + r); box[3] = Math.max(box[3], y + r); };
       for (const q of [shape.a, shape.b]) for (let i = 0; i < q.length; i += 4) grow(q[i], q[i + 1], q[i + 3] + 10);
       grow(shape.head[0], shape.head[1], 40);
-      for (const e of [shape.earL, shape.earR]) { const t = shape.onHead(e); grow(t[0], t[1], 14); }
+      for (const e of [shape.earL, shape.earR]) { const p = shape.onHead(e); grow(p[0], p[1], 14); }
       gl.uniform4fv(march.u('uBox'), box);
       gl.uniform4fv(march.u('uA'), shape.a);
       gl.uniform4fv(march.u('uB'), shape.b);
@@ -1298,6 +1983,7 @@
       gl.uniform3fv(march.u('uEarRoot'), shape.ear);
       gl.uniform3fv(march.u('uEarL'), shape.earL);
       gl.uniform3fv(march.u('uEarR'), shape.earR);
+      gl.uniform3fv(march.u('uEarHang'), earHangOf(shape));
       gl.uniform4fv(march.u('uEye'), shape.eye);
       gl.uniform4fv(march.u('uFace'), shape.face);
       gl.uniform4fv(march.u('uMood'), shape.mood);
@@ -1306,20 +1992,25 @@
       // The canvas is anchored at its top, so measure the bottom edge from there.
       const ux = -VIEW.left - (fx || 0) / ppu, uy = VIEW.up - height / ppu + (fy || 0) / ppu;
       gl.uniform4f(march.u('uView'), ux, uy, 1 / ppu / ss, shape.sinE);
-      syncPaint(C.paint, 1.5 / ppu / ss);
-      gl.uniform1i(march.u('uPaintCount'), marksCount);
-      gl.uniform1f(march.u('uPlain'), plainOn ? 1 : 0);
+      syncPaintFor(ps, C.paint, 1.5 / ppu / ss);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, ps.marksTex);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, ps.headsTex);
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, ps.linksTex);
+      gl.uniform1i(march.u('uMarks'), 2);
+      gl.uniform1i(march.u('uPaintHeads'), 3);
+      gl.uniform1i(march.u('uPaintLinks'), 4);
+      gl.uniform1i(march.u('uPaintCount'), ps.marksCount);
+      gl.uniform1f(march.u('uPlain'), ps.plainOn ? 1 : 0);
       gl.uniform1f(march.u('uStandard'), C.standard === true ? 1 : 0);
-      lastDraw = { shape, coat: C, ppu, h: height, ux, uy };
-      gl.uniform3fv(march.u('uFur'), hex(C.fur));
-      gl.uniform1i(march.u('uCoat'), C.kind || 0);
+      gl.uniform3fv(march.u('uFur'), safeHex(C.fur, '#888888'));
+      gl.uniform1i(march.u('uCoat'), Number.isFinite(C.kind) ? C.kind : 0);
       gl.uniform1i(march.u('uTabby'), C.tabby !== undefined ? C.tabby : C.kind === 1 ? 7 : C.nose ? 32 : 0);
-      gl.uniform3fv(march.u('uAccent'), hex(C.accent || C.fur));
+      gl.uniform3fv(march.u('uAccent'), safeHex(C.accent, C.fur || '#888888'));
       gl.uniform1f(march.u('uShade'), C.shade === undefined ? 0 : C.shade);
       gl.uniform1f(march.u('uStripes'), C.stripes === undefined ? 1 : C.stripes);
-      gl.uniform3fv(march.u('uThird'), hex(C.third || C.fur));
-      gl.uniform3fv(march.u('uNose'), hex(C.nose || '#1f1613'));
-      gl.uniform3fv(march.u('uIris2'), hex(C.eye2 || C.eye));
+      gl.uniform3fv(march.u('uThird'), safeHex(C.third, C.fur || '#888888'));
+      gl.uniform3fv(march.u('uNose'), safeHex(C.nose, '#1f1613'));
+      gl.uniform3fv(march.u('uIris2'), safeHex(C.eye2, C.eye || '#ffffff'));
       gl.uniform4fv(march.u('uSnout'), shape.snout);
       gl.uniform2fv(march.u('uEyeAt'), shape.eyeAt);
       gl.uniform1f(march.u('uTongue'), Math.max(shape.tongue, shape.eye[0] > 0.3 && shape.face[0] < 0.05 && shape.mood[1] < 0.05 && shape.mood[2] < 0.1 ? C.tongue || 0 : 0));
@@ -1327,49 +2018,254 @@
       gl.uniform1f(march.u('uFluff'), C.fluff || 0);
       gl.uniform1f(march.u('uSeed'), C.seed || 0);
       gl.uniform3fv(march.u('uEarFlat'), shape.earFlat); gl.uniform1f(march.u('uRump'), shape.rump); gl.uniform4fv(march.u('uPuff'), shape.puff); gl.uniform4fv(march.u('uEyeForm'), C.eyes || [1, 0, 0, 0]); gl.uniform2fv(march.u('uNoseSize'), C.noseSize || [1, 1]);
-      gl.uniform4fv(march.u('uInner'), [...hex(C.inner || C.fur), C.inner ? 1 : 0]);
-      gl.uniform4fv(march.u('uBlush'), [...hex(C.blush || C.fur), C.blush ? C.blushed || 0.5 : 0]);
+      const floppyEar = shape.earFlat && shape.earFlat[0] > 0;
+      gl.uniform4fv(march.u('uInner'), [...safeHex(C.inner, C.fur || '#888888'), C.inner && !floppyEar ? 1 : 0]);
+      gl.uniform4fv(march.u('uBlush'), [...safeHex(C.blush, C.fur || '#888888'), C.blush ? C.blushed || 0.5 : 0]);
       gl.uniform3fv(march.u('uBead'), [C.bead || 1, C.smile === undefined ? 1 : C.smile, C.noseAt || -0.3]);
       gl.uniform3fv(march.u('uEyeKind'), C.look || [0, 0.74, 1]);
-      gl.uniform3fv(march.u('uWhite'), hex(C.white || '#ffffff'));
-      gl.uniform3fv(march.u('uStripe'), hex(C.stripe || C.fur));
-      gl.uniform3fv(march.u('uPale'), hex(C.pale || C.fur));
+      gl.uniform3fv(march.u('uWhite'), safeHex(C.white, '#ffffff'));
+      gl.uniform3fv(march.u('uStripe'), safeHex(C.stripe, C.fur || '#888888'));
+      gl.uniform3fv(march.u('uPale'), safeHex(C.pale, C.fur || '#888888'));
       for (const [n, v] of [['uFwd', shape.fwd], ['uSide', shape.side], ['uUp', shape.up]]) gl.uniform3fv(march.u(n), v);
       gl.uniform4fv(march.u('uEarShape'), shape.earShape);
       gl.uniform4fv(march.u('uCheek'), shape.cheek);
       gl.uniform3f(march.u('uSheen'), 0, 0, 0);
-      gl.uniform3fv(march.u('uIris'), hex(C.eye));
+      gl.uniform3fv(march.u('uIris'), safeHex(C.eye, '#ffffff'));
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      gl.bindFramebuffer(gl.FRAMEBUFFER, flatFbo);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.flatFbo);
       gl.useProgram(compose.p);
-      tex.forEach((t, i) => {
+      t.tex.forEach((tx, i) => {
         gl.activeTexture(gl.TEXTURE0 + i);
-        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.bindTexture(gl.TEXTURE_2D, tx);
       });
       gl.uniform1i(compose.u('uColor'), 0);
       gl.uniform1i(compose.u('uGeo'), 1);
       gl.uniform1f(compose.u('uPx'), 1 / ppu / ss);
       gl.uniform3f(compose.u('uMouth'), ((VIEW.left + shape.mouthAt[0]) * ppu + (fx || 0)) * ss, (height - (VIEW.up - shape.mouthAt[1]) * ppu - (fy || 0)) * ss, shape.snout[2] > 0.5 ? 8.5 * ppu * ss : 0);
-      gl.uniform3fv(compose.u('uBorder'), hex(C.edge || '#fbfaf6'));
-      gl.uniform3fv(compose.u('uRim'), hex(C.rim || C.fur));
+      gl.uniform3fv(compose.u('uBorder'), safeHex(C.edge, '#fbfaf6'));
+      gl.uniform3fv(compose.u('uRim'), safeHex(C.rim, C.fur || '#888888'));
       const seam = C.line ? C.seam || 1.05 : 0;
-      gl.uniform4fv(compose.u('uLine'), [...hex(C.line || '#000000'), seam]);
+      gl.uniform4fv(compose.u('uLine'), [...safeHex(C.line, '#000000'), seam]);
       gl.uniform1f(compose.u('uBorderWidth'), 2.8 + seam);
       gl.uniform1f(compose.u('uShadow'), 0.17 * ground);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.activeTexture(gl.TEXTURE0);
 
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, flatFbo);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, t.flatFbo);
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
       gl.blitFramebuffer(0, 0, width * ss, height * ss, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.LINEAR);
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null); // leave the canvas bound, so gl.readPixels after render() reads it
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    });
+    if (!studio.gl || studio.gl.isContextLost()) return false;
+    if (studio.recovering) { studio.recovering = false; emit(true); }
+    return true;
+  }
+
+  // Shared proxy for renderer.gl: forwards to whichever studio context is live, and keeps returning the
+  // renderer's own canvas. WEBGL_lose_context is neutralised here, because one renderer closing (the
+  // paint editor) must never take the shared context down; real faults come through _debug below.
+  const safeLoseExt = { loseContext() {}, restoreContext() {} };
+  function makeGlFacade(getVisibleCanvas) {
+    const target = typeof WebGL2RenderingContext !== 'undefined' ? Object.create(WebGL2RenderingContext.prototype) : {};
+    return new Proxy(target, {
+      get(_, prop) {
+        if (prop === 'canvas') return getVisibleCanvas();
+        if (prop === 'isContextLost') return () => !studio.gl || studio.lost || studio.gl.isContextLost();
+        const gl = studio.gl;
+        if (!gl) {
+          if (prop === 'getExtension') return () => null;
+          if (prop === 'getParameter') return () => null;
+          return undefined;
+        }
+        if (prop === 'getExtension') {
+          return (name) => (name === 'WEBGL_lose_context' ? safeLoseExt : gl.getExtension(name));
+        }
+        const v = gl[prop];
+        return typeof v === 'function' ? v.bind(gl) : v;
+      },
+      set(_, prop, value) {
+        if (prop === 'canvas') return false;
+        const gl = studio.gl;
+        if (gl) { gl[prop] = value; return true; }
+        return true;
+      },
+      has(_, prop) { return prop in target || (studio.gl ? prop in studio.gl : false); },
+    });
+  }
+
+  function createRenderer(canvas, who) {
+    if (!canvas || typeof canvas.getContext !== 'function') throw new TypeError('CatRender.create needs a canvas');
+    const g2d = canvas.getContext('2d');
+    const coatOf = (q) => (typeof q === 'string' ? window.CatLooks.coat(q) : q); // see looks.js
+    let coatRef = who;
+    let C = coatOf(who);
+    const facade = makeGlFacade(() => canvas);
+    const ps = {
+      marksTex: null, headsTex: null, linksTex: null, texDirty: true, maxTex: 0,
+      marksRows: 1, linksRows: 1, paintSource: undefined, paintList: null, paintLen: 0, paintPlain: false,
+      paintIndex: null, cleanMarks: [], marksCount: 0, plainOn: false, marksData: new Float32Array(PAINT_MARK_W * 4),
+    };
+    livePaintStates.add(ps);
+    ensureStudio();
+
+    let width = Math.ceil((VIEW.left + VIEW.right) * 1), height = Math.ceil((VIEW.up + VIEW.down) * 1);
+    const pickBuf = new Uint8Array(16);
+    // Each view picks against its own visible pose, even when another view drew more recently.
+    let lastDraw = null;
+
+    // x, y in the renderer canvas's own pixels, origin top-left. Returns null off the cat or whenever
+    // WebGL is not the thing drawing, else { part, x, y, z } in that part's local units (-256..256).
+    function pick(x, y) {
+      const last = lastDraw;
+      if (!last || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+      const px = Math.round(x), py = Math.round(y), { h, ppu, ux, uy } = last;
+      if (px < 0 || py < 0 || px >= width || py >= h) return null;
+      if (!studio.up || studio.off || studio.lost || !studio.gl || studio.gl.isContextLost()) return null;
+      try {
+        const pickProg = program('pick', PICK, false);
+        if (!pickProg || !pickProg.ready || pickProg.bad) return null;
+        const gl = studio.gl;
+        // The same view point the drawn pixel covered: uView.x + fragX * uView.z, written without ss.
+        const rx = ux + (px + .5) / ppu, ry = uy + (h - py - .5) / ppu;
+        gl.bindVertexArray(sState.vao);
+        gl.disable(gl.BLEND);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, sState.pickFbo);
+        gl.viewport(0, 0, 4, 1);
+        gl.useProgram(pickProg.p);
+        geomUniforms(pickProg, last.shape, last.coat);
+        gl.uniform2f(pickProg.u('uRay'), rx, ry);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.readPixels(0, 0, 4, 1, gl.RGBA, gl.UNSIGNED_BYTE, pickBuf);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        const b = pickBuf;
+        if (b[3] !== 255) return null;
+        const dec = (hi, lo) => (hi * 256 + lo) / 65535 * 512 - 256;
+        const r2 = (v) => Math.round(v * 100) / 100;
+        return { part: b[12], x: r2(dec(b[0], b[1])), y: r2(dec(b[4], b[5])), z: r2(dec(b[8], b[9])) };
+      } catch (e) {
+        studio.lastError = String((e && e.message) || e);
+        emit(true);
+        return null;
+      }
     }
 
-    // Is there a real graphics chip behind this?
-    const about = gl.getExtension('WEBGL_debug_renderer_info'), chip = about ? String(gl.getParameter(about.UNMASKED_RENDERER_WEBGL)) : '';
-    return { canvas, gl, render, pick, soft: /swiftshader|llvmpipe|basic render|software/i.test(chip), coat(q) { coatRef = q; C = coatOf(q); } };
+    // shape: result of CatPose.solve. ppu: device pixels per unit. fx, fy: sub-pixel shift.
+    // samples: 2 draws at double size and averages, 1 is for slow graphics chips.
+    // Returns true when WebGL drew it, false when the 2D fallback did; never throws for a GL fault.
+    function render(shape, ppu, fx = 0, fy = 0, samples = 2, ground = 1) {
+      C = coatOf(coatRef);
+      const w = Math.ceil((VIEW.left + VIEW.right) * ppu), h = Math.ceil((VIEW.up + VIEW.down) * ppu);
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      width = w; height = h;
+      if (!studio.off && !studio.up && !studio.lost) ensureStudio();
+      pollPrograms();
+      let usedGl = false;
+      if (drawReady()) {
+        try {
+          usedGl = shoot(ps, C, shape, ppu, fx || 0, fy || 0, samples, ground, w, h);
+        } catch (e) {
+          if (studio.gl && studio.gl.isContextLost()) {
+            // The canvas's own webglcontextlost handler takes over from here.
+            studio.up = false; studio.lost = true; releaseGpuResources();
+          } else {
+            // One throwing frame only drops to the 2D cat for that frame; WebGL is given up only when
+            // the same fault keeps repeating, so a single bad shape or transient GL error recovers.
+            studio.drawErrors += 1;
+            if (studio.drawErrors >= MAX_DRAW_ERRORS) failStudio((e && e.message) || e);
+            else { studio.lastError = String((e && e.message) || e); emit(true); }
+          }
+          usedGl = false;
+        }
+      }
+      if (usedGl) {
+        studio.drawErrors = 0; // a clean frame clears the streak, so only a repeating fault disables WebGL
+        g2d.save();
+        g2d.setTransform(1, 0, 0, 1, 0, 0);
+        g2d.globalCompositeOperation = 'copy';
+        g2d.drawImage(studio.canvas, 0, studio.canvas.height - h, w, h, 0, 0, w, h);
+        g2d.restore();
+        lastDraw = { shape, coat: C, ppu, h, ux: -VIEW.left - (fx || 0) / ppu, uy: VIEW.up - h / ppu + (fy || 0) / ppu };
+      } else {
+        lastDraw = null;
+        drawSimple(canvas, g2d, C, shape, ppu, fx || 0, fy || 0, ground);
+      }
+      emit(false);
+      return usedGl;
+    }
+
+    function dispose() {
+      lastDraw = null;
+      livePaintStates.delete(ps);
+      const gl = studio.gl;
+      if (gl && !gl.isContextLost()) for (const t of [ps.marksTex, ps.headsTex, ps.linksTex]) if (t) gl.deleteTexture(t);
+      ps.marksTex = ps.headsTex = ps.linksTex = null;
+      ps.texDirty = true;
+    }
+
+    return {
+      canvas,
+      get gl() { return studio.gl ? facade : null; },
+      get soft() { return !studio.up ? true : studio.soft; },
+      get plain() { return plainNow(); },
+      get settled() { return settledNow(); },
+      get state() { return stateNow(); },
+      render,
+      pick,
+      dispose,
+      coat(q) { coatRef = q; C = coatOf(q); },
+    };
   }
+
+  // Start over from a clean slate: drop the shared context and try WebGL2 again.
+  function retry() {
+    if (sState.timerId) { clearTimeout(sState.timerId); sState.timerId = null; }
+    releaseGpuResources();
+    detachOldCanvas();
+    // failStudio() only flips flags, so the old context is still alive here and openStudio() would
+    // reuse it and keep reporting the dead state. Release it explicitly and start a fresh one.
+    const old = studio.gl;
+    if (old && !old.isContextLost()) {
+      const ext = old.getExtension('WEBGL_lose_context');
+      if (ext) { try { ext.loseContext(); } catch (e) { /* ignore */ } }
+    }
+    studio.gl = null; studio.canvas = null;
+    studio.off = false; studio.unavailable = false; studio.lost = false; studio.up = false;
+    studio.falls = []; sState.retryCount = 0; studio.recovering = false; sState.slow = 0; studio.ssCap = 2;
+    studio.drawErrors = 0;
+    if (openStudio()) return true;
+    scheduleUnavailableRetry();
+    return false;
+  }
+
+  const debugApi = {
+    get state() { return stateNow(); },
+    snapshot,
+    onChange(fn) {
+      if (typeof fn !== 'function') return () => {};
+      sState.listeners.add(fn);
+      return () => sState.listeners.delete(fn);
+    },
+    // Fault injection: only the shared studio can be lost, so tests never rely on a renderer's canvas.
+    loseContext() {
+      ensureStudio();
+      const gl = studio.gl;
+      const ext = gl && gl.getExtension('WEBGL_lose_context');
+      if (!ext) return false;
+      ext.loseContext();
+      return true;
+    },
+    restoreContext() {
+      const gl = studio.gl;
+      const ext = gl && gl.getExtension('WEBGL_lose_context');
+      if (!ext) return false;
+      ext.restoreContext();
+      return true;
+    },
+    setQuiet(ms) { if (Number.isFinite(ms) && ms >= 0) studio.quiet = ms; },
+    retry,
+  };
 
   // Long whiskers, on the canvas above the animal: g in units, y down, the origin under the body; ppu: pixels to a unit.
   function whiskers(g, shape, coat, ppu = 2) {
@@ -1385,5 +2281,5 @@
     g.restore();
   }
 
-  window.CatRender = { create: createRenderer, VIEW, CAPSULES, whiskers, _core: { cleanPaint, buildPaintIndex, localOfJS, PAINT_MAX } };
+  window.CatRender = { create: createRenderer, VIEW, CAPSULES, whiskers, retry, _debug: debugApi, _core: { cleanPaint, buildPaintIndex, localOfJS, earStrokeJS, drawSimple, PAINT_MAX } };
 })();

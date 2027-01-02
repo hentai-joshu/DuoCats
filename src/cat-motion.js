@@ -28,6 +28,15 @@
   // Resting poses are drawn for a cat facing screen left; the mirrored set is for the right.
   // Two ways to sleep: curled on the side, or with everything tucked in.
   const REST = { '-1': [SIT, LIE, LOAF], 1: [mirror(SIT), mirror(LIE), mirror(LOAF)] };
+  // Only explicit mapped breeds opt into the floppy attachment. All other pets keep the
+  // original hanging-ear springs, including dogs configured without a breed name.
+  // [radians] omega/zeta: fore-aft natural frequency and damping. Long dachshund ears are
+  // softer and slower; beagle ears are lighter and recover quicker. Gains stay in radians.
+  const FLOP = {
+    golden: { omega: 19.5, zeta: 0.285, stream: 0.20, accel: 0.23, headPitch: 0.27, air: 0.18, press: 0.12, airSplay: 0.11, spin: 0.20, roll: 0.21, flutter: 0.04, shake: 0.42 },
+    dachshund: { omega: 15.0, zeta: 0.32, stream: 0.27, accel: 0.27, headPitch: 0.23, air: 0.15, press: 0.14, airSplay: 0.15, spin: 0.28, roll: 0.29, flutter: 0.055, shake: 0.88 },
+    beagle: { omega: 23.0, zeta: 0.30, stream: 0.17, accel: 0.20, headPitch: 0.25, air: 0.16, press: 0.10, airSplay: 0.10, spin: 0.21, roll: 0.23, flutter: 0.065, shake: 0.38 },
+  };
   const wrap = (a) => atan2(sin(a), cos(a));
   const ease = (dt, tau) => 1 - exp(-dt / tau);
   const hump = (a, b, c, d, t) => smooth(a, b, t) * (1 - smooth(c, d, t));
@@ -109,9 +118,12 @@
   function create(x, y, scale) {
     // heavy 0..1: how much of it goes on moving after it has stopped. carry: has something in its mouth; wary: guards it;
     // fond: a friend is near. Each 0..1. dog: wags, pants and shakes itself instead of washing. face: keeps some of its face towards the viewer while it walks. stride: how long its steps are.
-    const T = { ...TUNE, scale, heavy: 0, carry: 0, wary: 0, fond: 0, haul: 0, dog: false, face: false, stride: 1 };
+    const T = { ...TUNE, scale, heavy: 0, carry: 0, wary: 0, fond: 0, haul: 0, dog: false, face: false, stride: 1, breed: '', earWeight: undefined };
     const mood = { carry: 0, wary: 0, fond: 0, haul: 0 };
     const land = { x: 0, v: 0 }, flap = { x: 0, v: 0 };
+    // Four independent ear slings: left/right fore-aft and left/right outward/inward.
+    const floppy = [{ x: 0, v: 0 }, { x: 0, v: 0 }, { x: 0, v: 0 }, { x: 0, v: 0 }];
+    const earFly = { ready: false, breed: '', fwd: 0, left: 0, yaw: 0, roll: 0, pitch: 0, headRoll: 0, headPitch: 0, aF: 0, aL: 0, rollV: 0, spinV: 0, headRollV: 0, headPitchV: 0 };
     let tipped = null, airWas = 0, airV = 0, puffed = 0, tongue = 0, joy = 0;
     const ptr = { x, y }, rest = { x, y };
     const body = { x: x + REACH * scale * 0.78, y: y - REACH * scale * 0.62 * SIN_E };
@@ -202,8 +214,13 @@
     const heave = () => { heaveT = 0; tripT = 9; };
     const trip = (hard) => { if (hard > 0.15) { tripT = 0; tripBy = clamp(hard * 1.3, 0.45, 1); heaveT = 9; } };
     // Keeps the body facing one way, for the overview page.
-    const pin = (to) => { pinned = yaw = to; body.x = ptr.x - REACH * T.scale * sin(to); body.y = ptr.y - REACH * T.scale * cos(to) * SIN_E; pv.px = ptr.x; pv.py = ptr.y; pv.x = pv.z = 0; swift.x = swift.z = swift.top = swift.on = 0; resetFeel(); };
-    const jump = (px, py) => { body.x += px - ptr.x; body.y += py - ptr.y; rest.x = ptr.x = pv.px = px; rest.y = ptr.y = pv.py = py; pv.x = pv.z = 0; swift.x = swift.z = swift.top = swift.on = 0; resetFeel(); };
+    const pin = (to) => { pinned = yaw = to; body.x = ptr.x - REACH * T.scale * sin(to); body.y = ptr.y - REACH * T.scale * cos(to) * SIN_E; pv.px = ptr.x; pv.py = ptr.y; pv.x = pv.z = 0; swift.x = swift.z = swift.top = swift.on = 0; resetFeel(); resetFlop(); };
+    const jump = (px, py) => { body.x += px - ptr.x; body.y += py - ptr.y; rest.x = ptr.x = pv.px = px; rest.y = ptr.y = pv.py = py; pv.x = pv.z = 0; swift.x = swift.z = swift.top = swift.on = 0; resetFeel(); resetFlop(); };
+    function resetFlop() {
+      for (const s of floppy) s.x = s.v = 0;
+      earFly.ready = false;
+      earFly.aF = earFly.aL = earFly.rollV = earFly.spinV = earFly.headRollV = earFly.headPitchV = 0;
+    }
     // Feedback is a pose layer only: clearing it never moves the cat, and lets a jump/action hand
     // over without the old velocity springing back as a visible kick.
     function resetFeel(speed = 0) {
@@ -211,6 +228,79 @@
       speedWas = speed;
       feelBlend = 0;
       brakeCool = 0;
+    }
+
+    // A hanging ear is a damped sling, not a sine wave. Fore-aft and sideways are separate
+    // springs per ear; the right ear therefore lags a beat behind the left in a turn. Targets
+    // are small tuned radian offsets on the existing earSling pose, so the twelve cats without
+    // a breed tune never enter this path.
+    function floppyEars(p, dt, airRate) {
+      const breed = String(T.breed || '').trim().toLowerCase();
+      const cfg = FLOP[breed];
+      if (!cfg) {
+        if (earFly.ready || earFly.breed) resetFlop();
+        return;
+      }
+      if (earFly.breed !== breed) { resetFlop(); earFly.breed = breed; }
+      // While curled up asleep the mapped dogs let their ears settle flatter; old pets keep
+      // the untouched rest drawings.
+      const nap = smooth(0.55, 0.95, closed) * smooth(0.55, 0.95, lie.x);
+      if (nap > 0) { p.earPitch += nap * 0.08; p.earSplay += nap * 0.26; }
+
+      const fwd = bv.x * sin(yaw) + bv.z * cos(yaw);
+      const left = bv.x * cos(yaw) - bv.z * sin(yaw);
+      const yawNow = yaw + turnBy;
+      let aF = 0, aL = 0, rollV = 0, spinV = 0, headRollV = 0, headPitchV = 0;
+      if (earFly.ready) {
+        const maxAcc = 6000;
+        aF = clamp((fwd - earFly.fwd) / dt, -maxAcc, maxAcc);
+        aL = clamp((left - earFly.left) / dt, -maxAcc, maxAcc);
+        rollV = clamp(wrap(p.roll - earFly.roll) / dt, -18, 18);
+        spinV = clamp(wrap(yawNow - earFly.yaw) / dt, -18, 18);
+        headRollV = clamp(wrap(p.headRoll - earFly.headRoll) / dt, -28, 28);
+        headPitchV = clamp(wrap(p.headPitch - earFly.headPitch) / dt, -28, 28);
+      }
+      const follow = ease(dt, 0.035), spinFollow = ease(dt, 0.022);
+      earFly.aF += (aF - earFly.aF) * follow;
+      earFly.aL += (aL - earFly.aL) * follow;
+      earFly.rollV += (rollV - earFly.rollV) * spinFollow;
+      earFly.spinV += (spinV - earFly.spinV) * spinFollow;
+      earFly.headRollV += (headRollV - earFly.headRollV) * spinFollow;
+      earFly.headPitchV += (headPitchV - earFly.headPitchV) * spinFollow;
+      earFly.fwd = fwd; earFly.left = left; earFly.yaw = yawNow;
+      earFly.roll = p.roll; earFly.headRoll = p.headRoll; earFly.headPitch = p.headPitch;
+      earFly.ready = true;
+
+      const speedN = clamp(hypot(bv.x, bv.z) / 1500, 0, 1.3);
+      const lift = clamp(airRate / 260, -1.35, 1.35); // + rising, - falling
+      const push = clamp(earFly.aF / 5000, -1.2, 1.2);
+      const swerve = clamp(earFly.aL / 5000, -1.2, 1.2);
+      const roll = clamp(earFly.rollV / 10, -1.1, 1.1);
+      const spin = clamp(earFly.spinV / 10, -1.1, 1.1);
+      const nod = clamp(earFly.headPitchV / 18, -1.15, 1.15);
+      const tilt = clamp(earFly.headRollV / 18, -1.25, 1.25);
+      const shake = clamp(earFly.headRollV / 9, -1.7, 1.7);
+      const bounce = run * amount * sin(phase * 2 * PI + 0.55);
+
+      // Stream trails and acceleration presses an ear back/down; braking and a falling body
+      // let it fly forward/up. Nodding head inertia works in the opposite phase to the head.
+      const pitchGoal = cfg.stream * speedN + cfg.accel * push - cfg.headPitch * nod + cfg.air * lift;
+      // Inertia makes both ears lag toward the opposite side of a lateral acceleration,
+      // yaw spin or roll; air and footfall add a small outward flutter on each side.
+      const lag = cfg.accel * swerve - cfg.spin * spin - cfg.roll * (roll + tilt) - cfg.shake * shake;
+      const sideGoal = -cfg.press * speedN - cfg.airSplay * lift + cfg.flutter * bounce;
+
+      const goals = [pitchGoal, pitchGoal, sideGoal - lag, sideGoal + lag];
+      for (let i = 0; i < floppy.length; i++) {
+        const s = floppy[i];
+        spring(s, goals[i], cfg.omega, cfg.zeta, dt);
+        s.v = clamp(s.v, -8.5, 8.5);
+        s.x = clamp(s.x, i < 2 ? -0.52 : -0.58, i < 2 ? 0.46 : 0.9);
+      }
+      p.earLaPitch = floppy[0].x;
+      p.earRaPitch = floppy[1].x;
+      p.earLaSplay = floppy[2].x;
+      p.earRaSplay = floppy[3].x;
     }
 
     function update(dt) {
@@ -391,7 +481,7 @@
       const fwd = bv.x * sin(yaw) + bv.z * cos(yaw), left = bv.x * cos(yaw) - bv.z * sin(yaw);
       const flat = hypot(bv.x, bv.z * 0.75);
       const bodyJump = hypot(body.x - startX, body.y - startY) > max(FEEL.jumpStep * S, FEEL.maxPull * dt * 1.5);
-      if (pointerJump || bodyJump) resetFeel(flat);
+      if (pointerJump || bodyJump) { resetFeel(flat); resetFlop(); }
 
       // --- Gait. Paws that lose their grip run faster than the ground passes by.
       const slip = brace ? brace.slip : 0;
@@ -856,6 +946,7 @@
       }
       if (amount > 0.002 && free > 0.02) applyGait(p, { phase, run, amount: amount * free * grip, reach: reach * grip, dir, duty, fast, front: 1 - clamp(max(holding.x, shoving.x), 0, 1) });
       if (rollAngle) p.pitch += rollAngle;
+      floppyEars(p, dt, airV);
 
       return { air, x: body.x, y: body.y, yaw: yaw + turnBy, pose: p, side, fx, act: doing, sleep: closed, lie: lie.x, sit: sit.x };
     }
